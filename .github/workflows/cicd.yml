@@ -1,0 +1,83 @@
+name: RodentSense AI CI Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate-pipeline:
+    name: Validate SAS Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate Required SAS Files
+        shell: bash
+        run: |
+          set -e
+
+          files=(
+            "01_Data_Initialization.sas"
+            "02_Data_Validation.sas"
+            "03_Model_Scoring.sas"
+            "04_Prediction_Validation.sas"
+            "05_Monitoring_Preparation.sas"
+          )
+
+          for file in "${files[@]}"; do
+            if [ ! -s "$file" ]; then
+              echo "ERROR: Missing or empty file: $file"
+              exit 1
+            fi
+            echo "PASSED: $file"
+          done
+
+      - name: Check Pipeline Structure
+        shell: bash
+        run: |
+          set -e
+
+          grep -qi "proc casutil" 01_Data_Initialization.sas
+          grep -qi "CICD_DATA_QA" 02_Data_Validation.sas
+          grep -qi "proc astore" 03_Model_Scoring.sas
+          grep -qi "CICD_SCORE_QA" 04_Prediction_Validation.sas
+          grep -qi "CICD_METRICS" 05_Monitoring_Preparation.sas
+
+          echo "Pipeline structure validation PASSED"
+
+      - name: Check Classification Threshold
+        shell: bash
+        run: |
+          grep -q "0\.39" 04_Prediction_Validation.sas
+          echo "Classification threshold check PASSED"
+
+      - name: Check for Common Credential Patterns
+        shell: bash
+        run: |
+          if grep -Eqi \
+            'github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9]+|password[[:space:]]*=[[:space:]]*["\x27]' \
+            *.sas; then
+            echo "ERROR: Potential credential detected"
+            exit 1
+          fi
+
+          echo "Basic credential check PASSED"
+
+      - name: Generate CI Summary
+        run: |
+          echo "## RodentSense AI CI Report" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Required SAS files: PASSED" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Pipeline structure: PASSED" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Threshold check: PASSED" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Basic credential check: PASSED" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Repository validation: SUCCESSFUL" >> "$GITHUB_STEP_SUMMARY"
+          echo "- SAS runtime execution: Not performed" >> "$GITHUB_STEP_SUMMARY"
