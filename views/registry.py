@@ -14,6 +14,7 @@ from config import (
     SAS_MAS_MODULE_NAME,
     SAS_MAS_VERSION_DISPLAY,
     SAS_MODEL_VERSION,
+    is_hosted_cloud_mode,
 )
 from services.model_registry import ModelRegistryService
 from services.sas_api import SASModelClient
@@ -48,7 +49,15 @@ def render_registry_page() -> None:
     mas_status = st.session_state["registry_mas_status"]
 
     with top_l:
-        if snap.mlflow_reachable and not snap.error_message:
+        if is_hosted_cloud_mode() and not snap.mlflow_reachable:
+            st.info(
+                "**Hosted Cloud Security Boundary:** Your local MLflow tracking server "
+                f"(`{MLFLOW_TRACKING_URI}`) and local SAS `.astore` binary are intentionally kept "
+                "private on your workstation and are **not exposed to the public internet**. "
+                "Run the local application to inspect live MLflow versions (`v1 @champion`, `v2` "
+                "governance demo) and local SHA-256 verification."
+            )
+        elif snap.mlflow_reachable and not snap.error_message:
             st.success(
                 f"Connected dynamically to MLflow at `{snap.tracking_uri}` "
                 f"(Last refreshed: {snap.fetched_at_utc})."

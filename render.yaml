@@ -1,0 +1,22 @@
+# Render Blueprint — RodentSense AI (Native Python, Free Tier, No Docker)
+# Unconditional auto-deploy is intentionally disabled (`autoDeploy: false`) so
+# deployments are triggered strictly by GitHub Actions after all CI checks and
+# MLOps quality gates pass on `main`.
+
+services:
+  - type: web
+    name: rodentsense-ai
+    runtime: python
+    plan: free
+    branch: main
+    autoDeploy: false
+    healthCheckPath: /_stcore/health
+    buildCommand: pip install --no-cache-dir -r requirements-render.txt
+    startCommand: python -m streamlit run app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.6"
+      - key: DEPLOYMENT_ENV
+        value: "render"
+      - key: GITHUB_REPO
+        value: "riyawankhede/RodentSense-AI"

@@ -23,6 +23,8 @@ from config import (
     SAS_MAS_VERSION_DISPLAY,
     SAS_MODEL_VERSION,
     TRAINING_PERIOD_LABEL,
+    get_secret,
+    is_hosted_cloud_mode,
 )
 from services.monitoring import record_live_prediction_event
 from services.sas_api import (
@@ -95,8 +97,21 @@ def render_prediction_page() -> None:
         "infestation probabilities and not a replacement for physical inspections."
     )
 
+    hosted_mode = is_hosted_cloud_mode()
+    has_sas_token = bool(get_secret("SAS_ACCESS_TOKEN"))
     zip_mapping = load_zip_frequency_mapping()
-    if zip_mapping is None:
+
+    if hosted_mode and (not has_sas_token or zip_mapping is None):
+        st.error(
+            "**Hosted Cloud Limitation — Live SAS MAS Scoring Explicitly Disabled:** "
+            "Academic SAS Viya (`vfl-050.engage.sas.com`) requires interactive user OAuth "
+            "(`sas-viya auth loginCode`) issuing short-lived bearer tokens, and confidential "
+            "SAS training artifacts (`data/zip_freq_mapping.csv` and `.astore`) are intentionally "
+            "excluded from public hosting. **RodentSense AI never substitutes simulated or dummy "
+            "predictions.** Run the complete local application (`python -m streamlit run app.py`) "
+            "with an authenticated SAS CLI session to execute live SAS MAS predictions."
+        )
+    elif zip_mapping is None:
         st.error(
             "**Required SAS Artifact Missing — ZIP Frequency Mapping (`zip_freq_enc`):** "
             "The official SAS training ZIP frequency file (`data/zip_freq_mapping.csv` or `.json`) "
@@ -107,6 +122,8 @@ def render_prediction_page() -> None:
         st.success(
             f"Loaded verified SAS training ZIP frequency mapping ({len(zip_mapping):,} ZIP codes)."
         )
+
+    cloud_scoring_disabled = hosted_mode and (not has_sas_token or zip_mapping is None)
 
     # SAS MAS API Connection Status Bar
     client = SASModelClient()
@@ -291,10 +308,12 @@ def render_prediction_page() -> None:
 
         st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
         predict_clicked = st.button(
-            "Predict Risk via SAS MAS",
+            "Predict Risk via SAS MAS"
+            if not cloud_scoring_disabled
+            else "Live SAS Scoring Disabled in Public Cloud",
             type="primary",
             use_container_width=True,
-            disabled=not validation.is_valid,
+            disabled=(not validation.is_valid) or cloud_scoring_disabled,
         )
 
     with right_col:

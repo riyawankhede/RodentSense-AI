@@ -1,4 +1,4 @@
-"""Page 6: MLOps & CI/CD — Pipeline status, quality gates, pytest, and live public GitHub Actions."""
+"""Page 6: MLOps & CI/CD — Pipeline status, quality gates, Render deployment, and public GitHub Actions."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from config import (
     GITHUB_REPO,
     GITHUB_WORKFLOW_FILENAME,
     MLFLOW_TRACKING_URI,
+    get_runtime_deployment_info,
 )
 from services.cicd_status import (
     GITHUB_CACHE_TTL_SECONDS,
@@ -17,6 +18,7 @@ from services.cicd_status import (
     fetch_github_actions_status,
     list_local_workflows,
     load_local_pytest_report,
+    probe_deployment_health,
 )
 from services.model_registry import ModelRegistryService
 from utils.quality_gates import (
@@ -49,11 +51,14 @@ def render_cicd_page() -> None:
         <div class="rs-hero">
             <span class="rs-badge rs-badge-teal">AUTOMATED MLOPS PIPELINE</span>
             <h1>MLOps, Quality Gates & CI/CD Status</h1>
-            <p>Live verification of local quality gates, Pytest report consistency, MLflow availability, and public GitHub Actions workflow runs.</p>
+            <p>Live verification of quality gates, Pytest reports, Render Native Python deployment identity, health checks, and public GitHub Actions CI/CD runs.</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
+
+    deploy_info = get_runtime_deployment_info()
+    hosted = deploy_info["is_hosted_cloud"]
 
     _, btn_col = st.columns([3.4, 1.0])
     with btn_col:
@@ -66,39 +71,53 @@ def render_cicd_page() -> None:
         clear_github_status_cache()
 
     if refresh or "cicd_gate_report" not in st.session_state:
-        with st.spinner("Running local quality gates & querying GitHub Actions API..."):
+        with st.spinner("Running quality gates, querying GitHub Actions & checking deployment status..."):
             st.session_state["cicd_gate_report"] = run_all_quality_gates(
-                allow_missing_artifact=False
+                allow_missing_artifact=hosted
             )
             st.session_state["cicd_gh_status"] = _cached_github_status(GITHUB_REPO)
-            st.session_state["cicd_mlflow_ok"] = ModelRegistryService().is_mlflow_reachable()
+            st.session_state["cicd_mlflow_ok"] = (
+                False if hosted else ModelRegistryService().is_mlflow_reachable()
+            )
+            st.session_state["cicd_health_probe"] = probe_deployment_health(
+                deploy_info.get("external_url")
+            )
 
     gate_report = st.session_state["cicd_gate_report"]
     gh_status = st.session_state["cicd_gh_status"]
     mlflow_ok = st.session_state["cicd_mlflow_ok"]
+    health_probe = st.session_state.get(
+        "cicd_health_probe",
+        probe_deployment_health(deploy_info.get("external_url")),
+    )
     local_workflows = list_local_workflows()
     pytest_report = load_local_pytest_report()
 
     tests_verified_pass = bool(
         pytest_report and pytest_report.get("success", False)
     )
+    render_configured = bool(deploy_info.get("external_url"))
     deploy_gate = evaluate_deployment_gate(
         gate_report=gate_report,
-        unit_tests_passed=tests_verified_pass,
-        authorized_target_configured=False,
+        unit_tests_passed=tests_verified_pass or (hosted and gh_status.ci_state == "Passed"),
+        authorized_target_configured=render_configured,
     )
 
     # Spacious 2 x 2 KPI Grid
     r1 = st.columns(2, gap="medium")
     with r1[0]:
         render_kpi_card(
-            "MLflow Tracking Server",
-            "Online" if mlflow_ok else "Offline",
-            MLFLOW_TRACKING_URI,
+            "Runtime Environment",
+            "Render Cloud" if hosted else ("MLflow Online" if mlflow_ok else "Local Workstation"),
+            (
+                f"Native Python Free Tier | Commit {deploy_info['deployed_commit_short'] or 'N/A'}"
+                if hosted
+                else f"Local MLflow ({MLFLOW_TRACKING_URI}): {'Online' if mlflow_ok else 'Offline'}"
+            ),
         )
     with r1[1]:
         render_kpi_card(
-            "Local Quality Gates",
+            "Quality Gates",
             "PASSED" if gate_report.all_passed else "ATTENTION",
             f"{sum(1 for g in gate_report.gates if g.passed)} / {len(gate_report.gates)} gates passed",
         )
@@ -120,37 +139,42 @@ def render_cicd_page() -> None:
             f"{GITHUB_REPO} ({gh_status.auth_mode})",
         )
     with r2[1]:
-        render_kpi_card(
-            "Continuous Deployment",
-            "Pending",
-            "No remote deployment target approved (no laptop runner)",
-        )
+        if hosted and deploy_info.get("deployed_commit_short"):
+            cd_val = f"LIVE ({deploy_info['deployed_commit_short']})"
+            cd_sub = f"Render Native Python | Health: {health_probe['status_label']}"
+        elif render_configured and health_probe.get("healthy"):
+            cd_val = "LIVE (Verified)"
+            cd_sub = f"{deploy_info['external_url']} ({health_probe['status_label']})"
+        else:
+            cd_val = "Pending Render Secrets"
+            cd_sub = "CI-gated Render workflow ready (`autoDeploy: false`)"
+        render_kpi_card("Render Continuous Deployment", cd_val, cd_sub)
 
     st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
 
     # 1. Pipeline Architecture
-    st.subheader("1. MLOps CI/CD Pipeline Architecture (No Docker)")
+    st.subheader("1. MLOps CI/CD Pipeline Architecture (Render Native Python — No Docker)")
     pcols = st.columns(5, gap="small")
     pipeline_steps = [
         (
             "Stage 1: Env & Lint",
-            "Python 3.12 checkout, install dependencies (`--no-cache-dir`), `pip check` compatibility, `ruff` linting & structure check.",
+            "Python 3.12 checkout, install dependencies (`--no-cache-dir`), `pip check`, `ruff` linting & project structure check.",
         ),
         (
             "Stage 2: Offline Unit Tests",
-            "Execute `pytest -m 'not integration'` with mocked SAS MAS & MLflow clients + coverage & JSON report artifacts.",
+            "Execute `pytest -m 'not integration'` with mocked SAS MAS, MLflow & Render clients + coverage & JSON report artifacts.",
         ),
         (
-            "Stage 3: Security & Integrity",
-            "Credential leakage scan across source files; ASTORE SHA-256 verification where artifact is authorized.",
+            "Stage 3: Security & Gates",
+            "Scan source files for leaked secrets, verify ASTORE checksum where present, and enforce `utils.quality_gates --ci`.",
         ),
         (
-            "Stage 4: Quality Gates",
-            "Run `python -m utils.quality_gates --ci --pytest-report ...` to block progression on any failure.",
+            "Stage 4: CI-Gated Render Deploy",
+            "Only after CI passes on `main`, trigger commit-pinned Render deploy via REST API (`autoDeploy: false`, no Docker).",
         ),
         (
-            "Stage 5: Controlled CD",
-            "SAS static validation (`cicd.yml`) preserved; automated Streamlit CD remains Pending until a safe cloud/remote target is selected.",
+            "Stage 5: Health & Rollback",
+            "Verify deployed commit SHA + `/_stcore/health` HTTP 200; automatically roll back via Render API if unhealthy.",
         ),
     ]
     for col, (title, desc) in zip(pcols, pipeline_steps, strict=True):
@@ -167,11 +191,46 @@ def render_cicd_page() -> None:
 
     st.markdown("---")
 
-    # 2. Local Quality Gates & Automated Test Suite
+    # 2. Live Deployment Identity & Health Status
+    st.subheader("2. Actual Application Deployment Status")
+    dep_rows = [
+        {"Field": "Runtime Mode", "Value": deploy_info["environment_label"]},
+        {"Field": "Hosting Plan", "Value": deploy_info["instance_plan"]},
+        {
+            "Field": "Public Render URL",
+            "Value": deploy_info["external_url"] or "Not configured in this environment",
+        },
+        {
+            "Field": "Deployed Commit SHA",
+            "Value": deploy_info["deployed_commit_sha"] or "Local working tree (not running on Render)",
+        },
+        {"Field": "Listening Port", "Value": str(deploy_info["port"])},
+        {
+            "Field": "Health Check Endpoint",
+            "Value": health_probe.get("health_url") or "/_stcore/health (configure RENDER_SERVICE_URL)",
+        },
+        {
+            "Field": "Live Health Check Result",
+            "Value": f"{health_probe['status_label']} — {health_probe['details']}",
+        },
+        {
+            "Field": "Unconditional Auto-Deploy",
+            "Value": "Disabled (`autoDeploy: false` — deployments strictly gated by GitHub Actions CI)",
+        },
+        {
+            "Field": "Rollback Mechanism",
+            "Value": "Render REST API `/rollback` (auto-triggered on failed health check + manual `rollback-render.yml`; Free tier retains last 2 deploys)",
+        },
+    ]
+    st.dataframe(pd.DataFrame(dep_rows), use_container_width=True, hide_index=True)
+
+    st.markdown("---")
+
+    # 3. Quality Gates & Automated Test Suite
     col_g, col_t = st.columns([1.2, 1.0], gap="large")
 
     with col_g:
-        st.subheader("2. Live Local Quality Gate Results")
+        st.subheader("3. Quality Gate Results")
         gate_rows = [
             {
                 "Quality Gate": g.name,
@@ -183,7 +242,7 @@ def render_cicd_page() -> None:
         st.dataframe(pd.DataFrame(gate_rows), use_container_width=True, hide_index=True)
 
     with col_t:
-        st.subheader("3. Automated Test Suite Status")
+        st.subheader("4. Automated Test Suite Status")
         if pytest_report:
             summary_text = (
                 f"**{pytest_report['passed']} passed**, "
@@ -192,17 +251,20 @@ def render_cicd_page() -> None:
                 f"**{pytest_report['errors']} errors** "
                 f"(exit code `{pytest_report['exitcode']}`, {pytest_report['timestamp_utc']})"
             )
-            if pytest_report.get("success"):
+            if pytest_report.get("success") or pytest_report.get("offline_unit_success"):
                 st.success(f"Latest verified Pytest run: {summary_text}")
             else:
-                st.error(
-                    f"Latest Pytest run did NOT pass strict completeness gate: {summary_text}"
-                )
+                st.error(f"Latest Pytest run did NOT pass gate: {summary_text}")
 
             st.caption(
                 f"**Execution Scope:** {pytest_report.get('execution_scope_label', 'Unknown')} | "
                 f"Live SAS integration passed: `{pytest_report.get('live_integration_passed', 0)}`, "
                 f"skipped: `{pytest_report.get('live_integration_skipped', 0)}`."
+            )
+        elif hosted:
+            st.info(
+                "Local Pytest JSON reports are excluded from Git. See live GitHub Actions CI "
+                "workflow runs below for verified remote test execution on every commit."
             )
         else:
             st.info(
@@ -211,12 +273,15 @@ def render_cicd_page() -> None:
             )
 
         st.markdown("#### Deployment Gate Assessment")
-        st.warning(f"**{deploy_gate.status}:** {deploy_gate.details}")
+        if deploy_gate.passed:
+            st.success(f"**{deploy_gate.status}:** {deploy_gate.details}")
+        else:
+            st.warning(f"**{deploy_gate.status}:** {deploy_gate.details}")
 
     st.markdown("---")
 
-    # 3. Live Public GitHub Actions Integration
-    st.subheader(f"4. GitHub Actions Integration (`{GITHUB_REPO}`)")
+    # 5. Live Public GitHub Actions Integration
+    st.subheader(f"5. GitHub Actions CI/CD Workflows (`{GITHUB_REPO}`)")
     badge_cls = _CI_BADGE_MAP.get(gh_status.ci_state, "rs-badge-neutral")
     st.markdown(
         f'<span class="rs-badge {badge_cls}">GitHub CI State: {gh_status.ci_state}</span>',
@@ -285,9 +350,7 @@ def render_cicd_page() -> None:
         st.info("Connected to GitHub Actions, but no workflow runs have executed yet.")
 
     st.info(
-        "**Architecture Note on Public CI vs Deployment:** GitHub-hosted runners execute offline "
-        "unit tests, linting, security scans, and quality gates (`python-ci.yml`) alongside the "
-        "preserved SAS static validation workflow (`cicd.yml`). Because this repository is public, "
-        "no self-hosted runner is installed on a personal laptop, and Continuous Deployment (CD) "
-        "remains explicitly **Pending** until a safe remote deployment target is selected."
+        "**Security Boundary:** Local MLflow (`127.0.0.1:5001`), the `.astore` binary, "
+        "confidential ZIP frequency mapping, and interactive SAS CLI OAuth tokens are never "
+        "exposed to Render or public GitHub. No self-hosted runner is installed on a personal laptop."
     )

@@ -55,6 +55,46 @@ def clear_github_status_cache() -> None:
     _GITHUB_STATUS_CACHE.clear()
 
 
+def probe_deployment_health(
+    service_url: str | None, timeout: int = 8
+) -> dict[str, Any]:
+    """Probe the hosted Streamlit `/_stcore/health` endpoint over HTTPS."""
+    if not service_url or not service_url.strip():
+        return {
+            "configured": False,
+            "healthy": False,
+            "status_label": "Not Configured",
+            "health_url": None,
+            "details": "No public Render service URL configured in this environment.",
+        }
+
+    health_url = f"{service_url.rstrip('/')}/_stcore/health"
+    try:
+        resp = requests.get(
+            health_url,
+            timeout=timeout,
+            verify=True,
+            headers={"User-Agent": "RodentSense-AI-HealthProbe"},
+        )
+        body = (resp.text or "").strip()
+        is_ok = resp.status_code == 200 and (body.lower() == "ok" or body == "")
+        return {
+            "configured": True,
+            "healthy": is_ok,
+            "status_label": "Healthy (HTTP 200)" if is_ok else f"Unhealthy (HTTP {resp.status_code})",
+            "health_url": health_url,
+            "details": f"HTTP {resp.status_code} ({body or 'ok'})",
+        }
+    except requests.RequestException as exc:
+        return {
+            "configured": True,
+            "healthy": False,
+            "status_label": "Unreachable / Cold Start",
+            "health_url": health_url,
+            "details": f"{type(exc).__name__}: {exc}",
+        }
+
+
 def list_local_workflows(base_dir: Path = BASE_DIR) -> list[str]:
     """Return filenames of GitHub Actions workflows present locally."""
     wf_dir = base_dir / ".github" / "workflows"

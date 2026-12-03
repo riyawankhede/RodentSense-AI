@@ -1,0 +1,7 @@
+# Lightweight runtime dependencies for Render Free Tier (512 MB RAM, Native Python, No Docker)
+# Full local MLOps/testing dependencies remain in requirements.txt.
+streamlit>=1.36.0,<2.0.0
+pandas>=2.2.0,<3.0.0
+plotly>=5.22.0,<6.0.0
+requests>=2.32.0,<3.0.0
+python-dotenv>=1.0.1,<2.0.0

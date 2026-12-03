@@ -172,6 +172,47 @@ GITHUB_WORKFLOW_FILENAME = "python-ci.yml"
 
 
 # ---------------------------------------------------------------------------
+# Deployment Environment Detection (Local Full MLOps vs Hosted Render Cloud)
+# ---------------------------------------------------------------------------
+def is_hosted_cloud_mode() -> bool:
+    """Return True when running on Render or another hosted cloud environment."""
+    return (
+        os.getenv("RENDER", "").lower() == "true"
+        or os.getenv("DEPLOYMENT_ENV", "").strip().lower() in ("render", "cloud", "hosted")
+        or bool(os.getenv("RENDER_SERVICE_ID"))
+    )
+
+
+def get_runtime_deployment_info() -> dict[str, Any]:
+    """Return actual runtime deployment identity from Render or local environment."""
+    hosted = is_hosted_cloud_mode()
+    commit_sha = (
+        os.getenv("RENDER_GIT_COMMIT")
+        or os.getenv("APP_GIT_COMMIT")
+        or None
+    )
+    external_url = (
+        os.getenv("RENDER_EXTERNAL_URL")
+        or os.getenv("RENDER_SERVICE_URL")
+        or None
+    )
+    return {
+        "is_hosted_cloud": hosted,
+        "environment_label": (
+            "Hosted Cloud (Render Native Python)"
+            if hosted
+            else "Local Full MLOps Workstation"
+        ),
+        "service_name": os.getenv("RENDER_SERVICE_NAME", "rodentsense-ai") if hosted else "local-streamlit",
+        "external_url": external_url,
+        "deployed_commit_sha": commit_sha,
+        "deployed_commit_short": commit_sha[:8] if commit_sha else None,
+        "port": os.getenv("PORT", "8501"),
+        "instance_plan": "Render Free Tier (Native Python, No Docker)" if hosted else "Local Windows Python 3.12",
+    }
+
+
+# ---------------------------------------------------------------------------
 # Verified SAS Viya Evaluation Benchmarks (Validation @ 0.50 vs Test @ 0.39)
 # ---------------------------------------------------------------------------
 VALIDATION_BENCHMARK_MODELS: list[dict[str, Any]] = [
