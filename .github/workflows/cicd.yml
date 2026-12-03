@@ -1,3 +1,4 @@
+
 name: RodentSense AI CI Pipeline
 
 on:
@@ -18,7 +19,7 @@ jobs:
 
     steps:
       - name: Checkout Repository
-       uses: actions/checkout@v5
+        uses: actions/checkout@v5
 
       - name: Validate Required SAS Files
         shell: bash
@@ -64,7 +65,7 @@ jobs:
         shell: bash
         run: |
           if grep -Eqi \
-            'github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9]+|password[[:space:]]*=[[:space:]]*["\x27]' \
+            "github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9]+|password[[:space:]]*=[[:space:]]*[\"']" \
             *.sas; then
             echo "ERROR: Potential credential detected"
             exit 1
