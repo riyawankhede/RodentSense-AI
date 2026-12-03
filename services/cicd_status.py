@@ -1,9 +1,8 @@
-"""CI/CD, GitHub Actions, and local test report inspection service.
+"""CI/CD, GitHub Actions, GitHub Releases, and local test report inspection service.
 
-Supports unauthenticated public GitHub REST API requests (with TTL caching and
-explicit HTTP 403/429 rate-limit handling) as well as optional `GITHUB_TOKEN`
-authentication for higher rate limits. Never hardcodes tokens or fabricates CI
-results or deployments.
+Supports unauthenticated public GitHub REST API requests (with 60s TTL caching
+and explicit HTTP 403/429 rate-limit handling) as well as optional `GITHUB_TOKEN`
+for higher rate limits. Never hardcodes tokens or fabricates CI/release results.
 """
 
 from __future__ import annotations
@@ -26,6 +25,7 @@ from config import (
 
 GITHUB_CACHE_TTL_SECONDS = 60
 _GITHUB_STATUS_CACHE: dict[str, tuple[float, GitHubWorkflowStatus]] = {}
+_GITHUB_RELEASES_CACHE: dict[str, tuple[float, GitHubReleaseStatus]] = {}
 
 
 @dataclass
@@ -50,9 +50,31 @@ class GitHubWorkflowStatus:
     message: str = ""
 
 
+@dataclass
+class GitHubReleaseStatus:
+    """Actual GitHub Releases state retrieved via GitHub REST API (Continuous Delivery)."""
+
+    repo: str
+    reachable: bool
+    delivery_state: str = "Not yet published"  # Published | Not yet published | Rate limited | Unreachable
+    auth_mode: str = "Public API (unauthenticated)"
+    rate_limited: bool = False
+    rate_limit_remaining: int | None = None
+    rate_limit_limit: int | None = None
+    rate_limit_reset_utc: str | None = None
+    fetched_at_utc: str = field(
+        default_factory=lambda: datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    )
+    from_cache: bool = False
+    latest_release: dict[str, Any] | None = None
+    releases: list[dict[str, Any]] = field(default_factory=list)
+    message: str = ""
+
+
 def clear_github_status_cache() -> None:
-    """Clear the in-process GitHub Actions API cache."""
+    """Clear in-process GitHub Actions and GitHub Releases API caches."""
     _GITHUB_STATUS_CACHE.clear()
+    _GITHUB_RELEASES_CACHE.clear()
 
 
 def list_local_workflows(base_dir: Path = BASE_DIR) -> list[str]:
@@ -92,8 +114,14 @@ def _parse_rate_limit_headers(
     limit_raw = headers.get("X-RateLimit-Limit")
     reset_raw = headers.get("X-RateLimit-Reset")
 
-    remaining = int(remaining_raw) if remaining_raw is not None and str(remaining_raw).isdigit() else None
-    limit = int(limit_raw) if limit_raw is not None and str(limit_raw).isdigit() else None
+    remaining = (
+        int(remaining_raw)
+        if remaining_raw is not None and str(remaining_raw).isdigit()
+        else None
+    )
+    limit = (
+        int(limit_raw) if limit_raw is not None and str(limit_raw).isdigit() else None
+    )
 
     reset_utc: str | None = None
     if reset_raw is not None and str(reset_raw).isdigit():
@@ -128,14 +156,7 @@ def fetch_github_actions_status(
     force_refresh: bool = False,
     cache_ttl_seconds: int = GITHUB_CACHE_TTL_SECONDS,
 ) -> GitHubWorkflowStatus:
-    """Query GitHub REST API for actual workflow runs (public or authenticated).
-
-    - Works without a PAT for public repositories.
-    - Optionally uses `GITHUB_TOKEN` when present for higher rate limits.
-    - Caches successful responses for `cache_ttl_seconds` (default 60s) to stay
-      well within GitHub's 60 requests/hour unauthenticated quota.
-    - Gracefully handles HTTP 403/429 rate limits with reset timestamps.
-    """
+    """Query GitHub REST API for actual workflow runs (public or authenticated)."""
     resolved_token = token if token is not None else get_secret("GITHUB_TOKEN")
     auth_mode = (
         "Authenticated (GITHUB_TOKEN)"
@@ -198,11 +219,11 @@ def fetch_github_actions_status(
                 rate_limit_reset_utc=reset_utc,
                 message=(
                     f"GitHub API rate limit exceeded ({auth_mode}).{reset_note} "
-                    "Retry after reset or configure an optional read-only GITHUB_TOKEN for 5,000 req/hr."
+                    "Retry after reset or set optional read-only GITHUB_TOKEN."
                 ),
             )
 
-        if wf_resp.status_code in (401, 403):
+        if wf_resp.status_code in (401, 403, 404) or wf_resp.status_code >= 400:
             return GitHubWorkflowStatus(
                 repo=repo,
                 reachable=True,
@@ -214,35 +235,8 @@ def fetch_github_actions_status(
                 rate_limit_reset_utc=reset_utc,
                 message=(
                     f"GitHub API returned HTTP {wf_resp.status_code} ({auth_mode}). "
-                    "Verify repository visibility or token read permissions."
+                    "Confirm repository visibility or token permissions."
                 ),
-            )
-        if wf_resp.status_code == 404:
-            return GitHubWorkflowStatus(
-                repo=repo,
-                reachable=True,
-                authorized=False,
-                ci_state="Not authenticated",
-                auth_mode=auth_mode,
-                rate_limit_remaining=rem,
-                rate_limit_limit=lim,
-                rate_limit_reset_utc=reset_utc,
-                message=(
-                    f"Repository '{repo}' returned HTTP 404 ({auth_mode}). "
-                    "Confirm the repository is public or configure GITHUB_TOKEN."
-                ),
-            )
-        if wf_resp.status_code >= 400:
-            return GitHubWorkflowStatus(
-                repo=repo,
-                reachable=True,
-                authorized=False,
-                ci_state="Not authenticated",
-                auth_mode=auth_mode,
-                rate_limit_remaining=rem,
-                rate_limit_limit=lim,
-                rate_limit_reset_utc=reset_utc,
-                message=f"GitHub API error (HTTP {wf_resp.status_code}).",
             )
 
         wf_data = wf_resp.json()
@@ -343,6 +337,144 @@ def fetch_github_actions_status(
         )
 
 
+def fetch_github_releases(
+    repo: str = GITHUB_REPO,
+    timeout: int = 8,
+    token: str | None = None,
+    use_cache: bool = True,
+    force_refresh: bool = False,
+    cache_ttl_seconds: int = GITHUB_CACHE_TTL_SECONDS,
+) -> GitHubReleaseStatus:
+    """Query public GitHub Releases API to display actual versioned Continuous Delivery releases."""
+    resolved_token = token if token is not None else get_secret("GITHUB_TOKEN")
+    auth_mode = (
+        "Authenticated (GITHUB_TOKEN)"
+        if resolved_token
+        else "Public API (unauthenticated)"
+    )
+    cache_key = f"{repo}|releases|{'auth' if resolved_token else 'public'}"
+
+    now_mono = time.monotonic()
+    cached_entry = _GITHUB_RELEASES_CACHE.get(cache_key)
+    if (
+        use_cache
+        and not force_refresh
+        and cached_entry is not None
+        and (now_mono - cached_entry[0]) < cache_ttl_seconds
+    ):
+        return replace(cached_entry[1], from_cache=True)
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "RodentSense-AI-MLOps",
+    }
+    if resolved_token:
+        headers["Authorization"] = f"Bearer {resolved_token}"
+
+    url = f"https://api.github.com/repos/{repo}/releases?per_page=10"
+
+    try:
+        resp = requests.get(url, headers=headers, timeout=timeout, verify=True)
+        rem, lim, reset_utc = _parse_rate_limit_headers(resp.headers)
+
+        if _is_rate_limited(resp, rem):
+            reset_note = f" Resets at {reset_utc}." if reset_utc else ""
+            if cached_entry is not None:
+                return replace(
+                    cached_entry[1],
+                    rate_limited=True,
+                    rate_limit_remaining=rem,
+                    rate_limit_limit=lim,
+                    rate_limit_reset_utc=reset_utc,
+                    from_cache=True,
+                    message=f"GitHub Releases API rate limit reached.{reset_note} Showing cached release history.",
+                )
+            return GitHubReleaseStatus(
+                repo=repo,
+                reachable=True,
+                delivery_state="Rate limited",
+                auth_mode=auth_mode,
+                rate_limited=True,
+                rate_limit_remaining=rem,
+                rate_limit_limit=lim,
+                rate_limit_reset_utc=reset_utc,
+                message=f"GitHub Releases API rate limit exceeded ({auth_mode}).{reset_note}",
+            )
+
+        if resp.status_code >= 400:
+            return GitHubReleaseStatus(
+                repo=repo,
+                reachable=True,
+                delivery_state="Unreachable",
+                auth_mode=auth_mode,
+                rate_limit_remaining=rem,
+                rate_limit_limit=lim,
+                rate_limit_reset_utc=reset_utc,
+                message=f"GitHub Releases API returned HTTP {resp.status_code}.",
+            )
+
+        raw_releases = resp.json()
+        releases: list[dict[str, Any]] = []
+        if isinstance(raw_releases, list):
+            for rel in raw_releases:
+                if not isinstance(rel, dict) or rel.get("draft"):
+                    continue
+                assets = [
+                    {
+                        "name": a.get("name"),
+                        "size_bytes": a.get("size"),
+                        "download_url": a.get("browser_download_url"),
+                    }
+                    for a in (rel.get("assets") or [])
+                    if isinstance(a, dict)
+                ]
+                releases.append(
+                    {
+                        "tag_name": rel.get("tag_name"),
+                        "name": rel.get("name") or rel.get("tag_name"),
+                        "target_commitish": rel.get("target_commitish"),
+                        "published_at": rel.get("published_at") or rel.get("created_at"),
+                        "prerelease": bool(rel.get("prerelease", False)),
+                        "asset_count": len(assets),
+                        "assets": assets,
+                        "html_url": rel.get("html_url"),
+                    }
+                )
+
+        latest = releases[0] if releases else None
+        delivery_state = "Published" if latest is not None else "Not yet published"
+        msg = (
+            f"Latest GitHub Release: {latest['tag_name']} ({len(releases)} total release(s) retained for version recovery)."
+            if latest
+            else "No GitHub Release has been published yet. Push an approved version tag (e.g., v1.0.0) after CI passes to publish."
+        )
+        result = GitHubReleaseStatus(
+            repo=repo,
+            reachable=True,
+            delivery_state=delivery_state,
+            auth_mode=auth_mode,
+            rate_limited=False,
+            rate_limit_remaining=rem,
+            rate_limit_limit=lim,
+            rate_limit_reset_utc=reset_utc,
+            latest_release=latest,
+            releases=releases,
+            message=msg,
+        )
+        if use_cache:
+            _GITHUB_RELEASES_CACHE[cache_key] = (now_mono, result)
+        return result
+    except requests.RequestException as exc:
+        return GitHubReleaseStatus(
+            repo=repo,
+            reachable=False,
+            delivery_state="Unreachable",
+            auth_mode=auth_mode,
+            message=f"Could not reach GitHub Releases API: {exc}",
+        )
+
+
 def _parse_non_negative_int(value: Any, default: int = 0) -> int | None:
     """Strictly parse a non-negative integer, rejecting booleans and floats."""
     if value is None:
@@ -399,12 +531,7 @@ def _detect_execution_scope(data: dict[str, Any], skipped: int) -> dict[str, Any
 def load_local_pytest_report(
     report_path: Path = PYTEST_REPORT_PATH,
 ) -> dict[str, Any] | None:
-    """Load, validate, and normalize a Pytest JSON report.
-
-    Strictly validates nested `summary` counts, exitcode, collector errors,
-    and count consistency so malformed or incomplete reports cannot authorize
-    deployment.
-    """
+    """Load, validate, and normalize a Pytest JSON report."""
     if not report_path.is_file():
         return None
 

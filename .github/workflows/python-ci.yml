@@ -1,8 +1,9 @@
-name: RodentSense AI — Python CI & Quality Gates
+name: RodentSense AI — Python CI & Continuous Delivery
 
 on:
   push:
     branches: [main, master, develop, "feat/*", "integration/*"]
+    tags: ["v*.*.*"]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -12,38 +13,38 @@ permissions:
 
 jobs:
   ci-and-quality-gates:
-    name: Python 3.12 Offline CI, Tests & Quality Gates
+    name: 1. Python 3.12 CI, Tests & Quality Gates
     runs-on: ubuntu-latest
 
     steps:
-      - name: 1. Checkout repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: 2. Set up Python 3.12
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: 3. Install dependencies (no cache)
+      - name: Install dependencies (no cache)
         run: |
           python -m pip install --upgrade pip --no-cache-dir
           python -m pip install --no-cache-dir -r requirements.txt
 
-      - name: 4. Verify dependency compatibility
+      - name: Validate Python dependency compatibility
         run: |
           python -m pip check
 
-      - name: 5. Run Ruff linting
+      - name: Run Ruff linting
         run: |
           python -m ruff check app.py config.py services utils views tests scripts
 
-      - name: 6. Validate project structure
+      - name: Validate project structure
         run: |
           python -c "from utils.quality_gates import check_project_structure; r = check_project_structure(); print(f'[{r.status}] {r.details}'); assert r.passed, r.details"
 
-      - name: 7. Execute offline automated tests (coverage + JSON report)
+      - name: Execute offline automated tests (coverage + JSON report)
         run: |
-          echo "Running offline unit test suite (live SAS integration tests excluded on GitHub-hosted runner — no local SAS OAuth or local MLflow)."
+          echo "Running offline unit test suite (live SAS integration tests require local SAS CLI OAuth)."
           python -m pytest tests/ -v -m "not integration" \
             --cov=services --cov=utils \
             --cov-report=term-missing \
@@ -51,19 +52,19 @@ jobs:
             --json-report \
             --json-report-file=ci_pytest_report.json
 
-      - name: 8. Verify model artifact integrity (where available)
+      - name: Verify model artifact integrity (where available)
         run: |
           python -c "from utils.quality_gates import verify_astore_artifact; r = verify_astore_artifact(allow_missing=True); print(f'[{r.status}] {r.details}'); assert r.passed, r.details"
 
-      - name: 9. Scan for credential leakage
+      - name: Scan for credential leakage
         run: |
           python -c "from utils.quality_gates import check_credential_leakage; r = check_credential_leakage(); print(f'[{r.status}] {r.details}'); assert r.passed, r.details"
 
-      - name: 10. Execute MLOps quality gates (including JSON test report check)
+      - name: Execute MLOps quality gates (including JSON test report check)
         run: |
           python -m utils.quality_gates --ci --pytest-report ci_pytest_report.json
 
-      - name: 11. Upload non-sensitive test & coverage reports
+      - name: Upload non-sensitive test & coverage reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -73,23 +74,105 @@ jobs:
             ci_pytest_report.json
           retention-days: 14
 
-  deployment-gate:
-    name: Controlled Deployment Gate
+  streamlit-smoke-test:
+    name: 2. Temporary Streamlit Health & 6-Page Smoke Test
     needs: ci-and-quality-gates
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     runs-on: ubuntu-latest
-    env:
-      DEPLOY_TARGET_URL: ${{ secrets.STREAMLIT_DEPLOY_TARGET_URL }}
-      REMOTE_MLFLOW_URI: ${{ secrets.REMOTE_MLFLOW_TRACKING_URI }}
 
     steps:
-      - name: 12. Evaluate deployment authorization
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies (no cache)
         run: |
-          if [ -z "$DEPLOY_TARGET_URL" ] || [ -z "$REMOTE_MLFLOW_URI" ]; then
-            echo "Continuous Integration (offline unit tests + quality gates): PASSED."
-            echo "Live SAS Integration Tests: NOT RUN on GitHub-hosted runner (local SAS OAuth required)."
-            echo "Continuous Deployment (CD): PENDING — no authorized remote deployment target or self-hosted runner is configured."
-            echo "Note: GitHub-hosted runners cannot access local MLflow at http://127.0.0.1:5001."
+          python -m pip install --upgrade pip --no-cache-dir
+          python -m pip install --no-cache-dir -r requirements.txt
+
+      - name: Start temporary Streamlit server, verify /_stcore/health & smoke-test all 6 pages
+        run: |
+          python scripts/ci_smoke_test.py --port 8501 --timeout 45
+          echo "## Temporary Streamlit Verification (CI Runner — Not Permanent Hosting)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Health endpoint \`/_stcore/health\`: **HTTP 200 ok**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- All 6 Streamlit pages verified via AppTest: **PASSED**" >> "$GITHUB_STEP_SUMMARY"
+
+  package-release:
+    name: 3. Package Versioned Release Artifact
+    needs: [ci-and-quality-gates, streamlit-smoke-test]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build clean versioned release archive & SHA-256 checksums
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            VERSION="${{ github.ref_name }}"
           else
-            echo "Authorized deployment target configured. Ready for controlled deployment workflow."
+            VERSION="ci-${GITHUB_SHA::8}"
           fi
+          python scripts/package_release.py --version "$VERSION" --commit "${{ github.sha }}" --output-dir dist
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload versioned release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rodentsense-ai-release-bundle
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+            dist/release_manifest.json
+          retention-days: 30
+
+  publish-release:
+    name: 4. Publish GitHub Release (Approved Version Tag Only)
+    needs: [ci-and-quality-gates, streamlit-smoke-test, package-release]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: rodentsense-ai-release-bundle
+          path: dist
+
+      - name: Publish immutable GitHub Release (preserves prior releases for version recovery)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          ARCHIVE=$(ls dist/rodentsense-ai-*.tar.gz)
+          CHECKSUM=$(cat dist/SHA256SUMS.txt)
+          cat <<EOF > release_notes.md
+          ## RodentSense AI Release \`${TAG_NAME}\`
+
+          Validated and packaged automatically via **GitHub Actions Continuous Delivery** after all CI checks, offline unit tests, quality gates, and temporary Streamlit 6-page smoke checks passed.
+
+          ### Included Release Integrity
+          \`\`\`text
+          ${CHECKSUM}
+          \`\`\`
+
+          ### Governance & Security Notes
+          - Confidential local assets (\`.env\`, SAS OAuth tokens, \`sas_model/*.astore\`, \`data/zip_freq_mapping.csv\`, \`mlflow.db\`, and local prediction logs) are strictly excluded.
+          - Previous GitHub Releases remain retained for deterministic version recovery / rollback.
+          - Continuous Delivery produces verified versioned releases; permanent cloud hosting is intentionally not claimed from temporary CI runners.
+          EOF
+
+          gh release create "$TAG_NAME" "$ARCHIVE" dist/SHA256SUMS.txt dist/release_manifest.json \
+            --title "RodentSense AI ${TAG_NAME}" \
+            --notes-file release_notes.md
