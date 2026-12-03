@@ -1,6 +1,6 @@
 /* Stage 02: Automated Data Validation */
 
-proc fedsql sessref=casauto;
+proc fedsql sessref=rodenttest;
 
     create table CASUSER.CICD_DATA_QA
     {options replace=true} as

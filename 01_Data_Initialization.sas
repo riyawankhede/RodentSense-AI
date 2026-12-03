@@ -1,12 +1,23 @@
-/* RodentSense AI - CI/CD Pipeline */
 /* Stage 01: Data Initialization */
 
-/* Establish CAS connection */
-cas casauto;
-caslib _all_ assign;
+options obs=max nosyntaxcheck;
 
-/* Load the existing champion model */
-proc casutil;
+/* Reconnect to the working CAS session */
+cas rodenttest;
+
+/* Assign required libraries */
+libname CASUSER cas sessref=rodenttest caslib="CASUSER";
+libname PUBLIC cas sessref=rodenttest caslib="Public";
+
+/* Clear old validation results */
+proc datasets library=WORK nolist;
+    delete CICD_VALIDATION_RESULT
+           CICD_PREDICTION_QA
+           CICD_PERFORMANCE_REPORT;
+quit;
+
+/* Load champion model */
+proc casutil sessref=rodenttest;
     load casdata="_653S7YFFQYRA9TFBAPSYG1BR5_AST.sashdat"
         incaslib="Models"
         outcaslib="CASUSER"
@@ -14,8 +25,9 @@ proc casutil;
         replace;
 quit;
 
-/* Verify input dataset and champion model */
+/* Verify dataset and model */
 proc cas;
+    session rodenttest;
 
     table.tableInfo /
         caslib="Public",

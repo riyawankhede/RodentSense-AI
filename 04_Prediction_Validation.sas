@@ -2,7 +2,7 @@
 
 /* Check prediction quality */
 
-proc fedsql sessref=casauto;
+proc fedsql sessref=rodenttest;
 
     create table CASUSER.CICD_SCORE_QA
     {options replace=true} as

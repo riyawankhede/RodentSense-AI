@@ -48,7 +48,7 @@ run;
 
 /* Generate automated performance summary */
 
-proc fedsql sessref=casauto;
+proc fedsql sessref=rodenttest;
 
     create table CASUSER.CICD_METRICS
     {options replace=true} as
