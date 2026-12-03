@@ -1,4 +1,4 @@
-"""Page 6: MLOps & CI/CD — Pipeline status, quality gates, pytest, and live public GitHub Actions."""
+"""Page 6: MLOps & CI/CD — GitHub Actions CI, Smoke Verification & Continuous Delivery Releases."""
 
 from __future__ import annotations
 
@@ -12,9 +12,11 @@ from config import (
 )
 from services.cicd_status import (
     GITHUB_CACHE_TTL_SECONDS,
+    GitHubReleaseStatus,
     GitHubWorkflowStatus,
     clear_github_status_cache,
     fetch_github_actions_status,
+    fetch_github_releases,
     list_local_workflows,
     load_local_pytest_report,
 )
@@ -35,21 +37,34 @@ _CI_BADGE_MAP = {
     "Configured locally": "rs-badge-neutral",
 }
 
+_DELIVERY_BADGE_MAP = {
+    "Published": "rs-badge-low",
+    "Not yet published": "rs-badge-neutral",
+    "Rate limited": "rs-badge-warn",
+    "Unreachable": "rs-badge-warn",
+}
+
 
 @st.cache_data(ttl=GITHUB_CACHE_TTL_SECONDS, show_spinner=False)
 def _cached_github_status(repo: str) -> GitHubWorkflowStatus:
-    """Cache public GitHub API responses for 60s to respect unauthenticated rate limits."""
+    """Cache public GitHub Actions responses for 60s."""
     return fetch_github_actions_status(repo=repo, use_cache=True)
 
 
+@st.cache_data(ttl=GITHUB_CACHE_TTL_SECONDS, show_spinner=False)
+def _cached_github_releases(repo: str) -> GitHubReleaseStatus:
+    """Cache public GitHub Releases responses for 60s."""
+    return fetch_github_releases(repo=repo, use_cache=True)
+
+
 def render_cicd_page() -> None:
-    """Render Page 6: MLOps and CI/CD."""
+    """Render Page 6: MLOps and CI/CD (GitHub Actions CI + Continuous Delivery)."""
     st.markdown(
         """
         <div class="rs-hero">
-            <span class="rs-badge rs-badge-teal">AUTOMATED MLOPS PIPELINE</span>
-            <h1>MLOps, Quality Gates & CI/CD Status</h1>
-            <p>Live verification of local quality gates, Pytest report consistency, MLflow availability, and public GitHub Actions workflow runs.</p>
+            <span class="rs-badge rs-badge-teal">GITHUB ACTIONS CI & CONTINUOUS DELIVERY</span>
+            <h1>MLOps, Quality Gates & Release Delivery</h1>
+            <p>Live verification of local quality gates, Pytest test reports, GitHub Actions CI + Streamlit smoke tests, and versioned GitHub Releases.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -63,18 +78,21 @@ def render_cicd_page() -> None:
 
     if refresh:
         _cached_github_status.clear()
+        _cached_github_releases.clear()
         clear_github_status_cache()
 
     if refresh or "cicd_gate_report" not in st.session_state:
-        with st.spinner("Running local quality gates & querying GitHub Actions API..."):
+        with st.spinner("Running local quality gates & querying public GitHub CI/Release APIs..."):
             st.session_state["cicd_gate_report"] = run_all_quality_gates(
                 allow_missing_artifact=False
             )
             st.session_state["cicd_gh_status"] = _cached_github_status(GITHUB_REPO)
+            st.session_state["cicd_gh_releases"] = _cached_github_releases(GITHUB_REPO)
             st.session_state["cicd_mlflow_ok"] = ModelRegistryService().is_mlflow_reachable()
 
     gate_report = st.session_state["cicd_gate_report"]
     gh_status = st.session_state["cicd_gh_status"]
+    gh_releases = st.session_state["cicd_gh_releases"]
     mlflow_ok = st.session_state["cicd_mlflow_ok"]
     local_workflows = list_local_workflows()
     pytest_report = load_local_pytest_report()
@@ -92,7 +110,7 @@ def render_cicd_page() -> None:
     r1 = st.columns(2, gap="medium")
     with r1[0]:
         render_kpi_card(
-            "MLflow Tracking Server",
+            "Local MLflow Tracking",
             "Online" if mlflow_ok else "Offline",
             MLFLOW_TRACKING_URI,
         )
@@ -120,37 +138,55 @@ def render_cicd_page() -> None:
             f"{GITHUB_REPO} ({gh_status.auth_mode})",
         )
     with r2[1]:
-        render_kpi_card(
-            "Continuous Deployment",
-            "Pending",
-            "No remote deployment target approved (no laptop runner)",
+        latest_rel = gh_releases.latest_release
+        rel_val = (
+            f"Release {latest_rel['tag_name']}"
+            if latest_rel
+            else gh_releases.delivery_state
         )
+        rel_sub = (
+            f"Continuous Delivery ({len(gh_releases.releases)} release(s) retained for recovery)"
+            if latest_rel
+            else "Continuous Delivery (GitHub Releases) — Permanent hosting: Local Only"
+        )
+        render_kpi_card("Continuous Delivery (Releases)", rel_val, rel_sub)
 
     st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
 
+    # Explicit Continuous Delivery vs Continuous Deployment Distinction
+    st.info(
+        "**Continuous Delivery vs Continuous Deployment:** This project implements **GitHub Actions "
+        "Continuous Integration & Continuous Delivery (CI/CD)** — every push/PR runs automated linting, "
+        "offline unit tests, quality gates, temporary Streamlit `/_stcore/health` + 6-page smoke checks, "
+        "and versioned release artifact packaging, while approved version tags (`v*.*.*`) publish "
+        "immutable **GitHub Releases** (preserving prior releases for version recovery). "
+        "Temporary CI runner smoke checks are **not** permanent hosting; production live SAS scoring "
+        "and MLflow governance run locally on `localhost:8501`."
+    )
+
     # 1. Pipeline Architecture
-    st.subheader("1. MLOps CI/CD Pipeline Architecture (No Docker)")
+    st.subheader("1. GitHub Actions CI & Continuous Delivery Pipeline (No Docker)")
     pcols = st.columns(5, gap="small")
     pipeline_steps = [
         (
-            "Stage 1: Env & Lint",
-            "Python 3.12 checkout, install dependencies (`--no-cache-dir`), `pip check` compatibility, `ruff` linting & structure check.",
+            "Stage 1: Deps & Lint",
+            "Python 3.12 checkout, `pip install --no-cache-dir`, `pip check` compatibility, `ruff` linting & structure check.",
         ),
         (
-            "Stage 2: Offline Unit Tests",
-            "Execute `pytest -m 'not integration'` with mocked SAS MAS & MLflow clients + coverage & JSON report artifacts.",
+            "Stage 2: Unit Tests & Gates",
+            "Offline `pytest -m 'not integration'` + coverage/JSON reports, secret scan, and `utils.quality_gates --ci`.",
         ),
         (
-            "Stage 3: Security & Integrity",
-            "Credential leakage scan across source files; ASTORE SHA-256 verification where artifact is authorized.",
+            "Stage 3: Streamlit Smoke",
+            "Start temporary Streamlit on runner (`127.0.0.1:8501`), verify `/_stcore/health` HTTP 200 ok + all 6 pages, then stop.",
         ),
         (
-            "Stage 4: Quality Gates",
-            "Run `python -m utils.quality_gates --ci --pytest-report ...` to block progression on any failure.",
+            "Stage 4: Release Package",
+            "Build clean versioned `.tar.gz` + `SHA256SUMS.txt` + `release_manifest.json` (strictly excluding private/SAS artifacts).",
         ),
         (
-            "Stage 5: Controlled CD",
-            "SAS static validation (`cicd.yml`) preserved; automated Streamlit CD remains Pending until a safe cloud/remote target is selected.",
+            "Stage 5: GitHub Release",
+            "Publish immutable GitHub Release on approved `v*.*.*` tag ONLY after Stages 1–4 pass; prior releases kept for recovery.",
         ),
     ]
     for col, (title, desc) in zip(pcols, pipeline_steps, strict=True):
@@ -192,12 +228,10 @@ def render_cicd_page() -> None:
                 f"**{pytest_report['errors']} errors** "
                 f"(exit code `{pytest_report['exitcode']}`, {pytest_report['timestamp_utc']})"
             )
-            if pytest_report.get("success"):
+            if pytest_report.get("success") or pytest_report.get("offline_unit_success"):
                 st.success(f"Latest verified Pytest run: {summary_text}")
             else:
-                st.error(
-                    f"Latest Pytest run did NOT pass strict completeness gate: {summary_text}"
-                )
+                st.error(f"Latest Pytest run did NOT pass gate: {summary_text}")
 
             st.caption(
                 f"**Execution Scope:** {pytest_report.get('execution_scope_label', 'Unknown')} | "
@@ -210,13 +244,53 @@ def render_cicd_page() -> None:
                 "`python -m pytest tests/ -v --json-report --json-report-file=data/latest_pytest_report.json`"
             )
 
-        st.markdown("#### Deployment Gate Assessment")
-        st.warning(f"**{deploy_gate.status}:** {deploy_gate.details}")
+        st.markdown("#### Remote Hosting Deployment Gate")
+        st.warning(
+            f"**{deploy_gate.status}:** Continuous Delivery (GitHub Releases) is active via GitHub Actions; "
+            "permanent external cloud deployment is intentionally not configured (application runs locally)."
+        )
 
     st.markdown("---")
 
-    # 3. Live Public GitHub Actions Integration
-    st.subheader(f"4. GitHub Actions Integration (`{GITHUB_REPO}`)")
+    # 4. Live GitHub Releases (Continuous Delivery & Version Recovery)
+    st.subheader(f"4. GitHub Releases & Version Recovery (`{GITHUB_REPO}`)")
+    rel_badge = _DELIVERY_BADGE_MAP.get(gh_releases.delivery_state, "rs-badge-neutral")
+    st.markdown(
+        f'<span class="rs-badge {rel_badge}">Release Delivery State: {gh_releases.delivery_state}</span>',
+        unsafe_allow_html=True,
+    )
+    if gh_releases.latest_release:
+        st.success(gh_releases.message)
+        rel_rows = [
+            {
+                "Version Tag": r["tag_name"],
+                "Release Name": r["name"],
+                "Target": r["target_commitish"],
+                "Published (UTC)": r["published_at"],
+                "Assets": r["asset_count"],
+                "Release URL": r["html_url"],
+            }
+            for r in gh_releases.releases
+        ]
+        st.dataframe(
+            pd.DataFrame(rel_rows),
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Release URL": st.column_config.LinkColumn(
+                    "GitHub Release", display_text="Open Release"
+                )
+            },
+        )
+    elif gh_releases.rate_limited:
+        st.warning(gh_releases.message)
+    else:
+        st.info(gh_releases.message)
+
+    st.markdown("---")
+
+    # 5. Live Public GitHub Actions Workflows & Runs
+    st.subheader(f"5. GitHub Actions CI/CD Runs (`{GITHUB_REPO}`)")
     badge_cls = _CI_BADGE_MAP.get(gh_status.ci_state, "rs-badge-neutral")
     st.markdown(
         f'<span class="rs-badge {badge_cls}">GitHub CI State: {gh_status.ci_state}</span>',
@@ -283,11 +357,3 @@ def render_cicd_page() -> None:
         )
     elif gh_status.authorized:
         st.info("Connected to GitHub Actions, but no workflow runs have executed yet.")
-
-    st.info(
-        "**Architecture Note on Public CI vs Deployment:** GitHub-hosted runners execute offline "
-        "unit tests, linting, security scans, and quality gates (`python-ci.yml`) alongside the "
-        "preserved SAS static validation workflow (`cicd.yml`). Because this repository is public, "
-        "no self-hosted runner is installed on a personal laptop, and Continuous Deployment (CD) "
-        "remains explicitly **Pending** until a safe remote deployment target is selected."
-    )

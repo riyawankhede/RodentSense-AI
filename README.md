@@ -112,6 +112,9 @@ python -m pip install --no-cache-dir -r requirements.txt
 # Authenticate via official SAS Viya CLI (one-time per session)
 & "C:\Users\Riya wankhede\sas-cli\sas-viya.exe" auth loginCode
 
+# Refresh an expired short-lived access token via official SAS CLI (when refresh token is valid):
+& "$env:USERPROFILE\sas-cli\sas-viya.exe" job requests list --limit 1
+
 # Load short-lived access token into current PowerShell session memory only
 $creds = Get-Content "$env:USERPROFILE\.sas\credentials.json" -Raw | ConvertFrom-Json
 $env:SAS_ACCESS_TOKEN = $creds.Default.'access-token'
@@ -119,8 +122,9 @@ $env:RUN_SAS_INTEGRATION_TESTS = "1"
 Remove-Variable creds
 ```
 
-Optional read-only GitHub Actions visibility for private repo `riyawankhede/RodentSense-AI`:
-- Set `GITHUB_TOKEN` (fine-grained PAT with `Metadata: Read` and `Actions: Read` only) in `.env` or `.streamlit/secrets.toml`. Never commit `.env` or secrets.
+**Public GitHub Actions Integration (`riyawankhede/RodentSense-AI`):**
+- Streamlit Page 6 queries the **unauthenticated public GitHub REST API** automatically (no PAT required) with **60-second TTL caching** and explicit `HTTP 403/429` rate-limit handling.
+- Optionally set a read-only `GITHUB_TOKEN` in `.env` or `.streamlit/secrets.toml` to raise the GitHub API quota from `60` to `5,000` requests/hour. Never commit `.env` or secrets.
 
 ### 7.3 Start Existing Local MLflow Server
 ```powershell
@@ -129,13 +133,13 @@ mlflow server --backend-store-uri sqlite:///mlflow.db --host 127.0.0.1 --port 50
 
 ### 7.4 Run Automated Tests, Reports & Quality Gates
 ```powershell
-# Offline unit tests (same scope as GitHub Actions CI)
+# Offline unit tests (same scope as GitHub Actions CI: 101 offline unit tests)
 python -m pytest tests/ -v -m "not integration"
 
-# Full local suite (including live authenticated SAS MAS integration tests) + JSON report
+# Full local suite (102 tests: 101 offline unit + 1 live authenticated SAS MAS integration) + JSON report
 python -m pytest tests/ -v --json-report --json-report-file=data/latest_pytest_report.json
 
-# Run MLOps quality gates (structure, ASTORE SHA-256, secret scan, thresholds, test report)
+# Run all 5 MLOps quality gates (structure, ASTORE SHA-256, secret scan, thresholds, test report)
 python -m utils.quality_gates --pytest-report data/latest_pytest_report.json
 
 # Optional: Demonstrate dynamic MLflow versioning (artifact download + controlled v2 promotion/rollback)
@@ -150,19 +154,34 @@ Open `http://localhost:8501`.
 
 ---
 
-## 8. CI/CD Architecture & Deployment Status
+## 8. Final CI/CD Architecture — GitHub Actions Continuous Integration & Continuous Delivery (No Docker)
 
-- **Continuous Integration (Implemented — No Docker):**
-  - `.github/workflows/python-ci.yml` executes Python 3.12 setup, dependency install (`--no-cache-dir`), `pip check`, `ruff` linting, project structure validation, offline Pytest unit tests with coverage & JSON report artifacts, credential leakage scan, and `python -m utils.quality_gates --ci --pytest-report ci_pytest_report.json`.
-  - `.github/workflows/cicd.yml` (existing SAS static validation workflow) is preserved untouched.
-- **Continuous Deployment (Explicitly Pending):**
-  - GitHub-hosted runners cannot access local MLflow (`127.0.0.1:5001`) or local SAS CLI OAuth sessions. Deployment remains strictly gated (`SKIPPED / PENDING`) until an authorized non-Docker target (such as a branch-restricted Windows self-hosted runner or remote managed host with secrets) is approved.
+RodentSense AI implements **GitHub Actions-only CI and Continuous Delivery** (no Docker, no Render/Railway/Streamlit Cloud, and no self-hosted runners).
+
+### 8.1 Continuous Delivery vs Continuous Deployment
+- **Continuous Integration (CI):** Automatically validates every push and pull request on GitHub-hosted `ubuntu-latest` (Python 3.12) via `.github/workflows/python-ci.yml` and preserves `.github/workflows/cicd.yml` (SAS pipeline static validation).
+- **Continuous Delivery (CD):** After CI passes, the workflow starts a **temporary** Streamlit server on the runner (`127.0.0.1:8501`), verifies `/_stcore/health` (HTTP `200 ok`) and all 6 pages via `AppTest`, packages a clean versioned release bundle (`rodentsense-ai-<version>.tar.gz`, `SHA256SUMS.txt`, `release_manifest.json`), and publishes an immutable **GitHub Release** when an approved version tag (`v*.*.*`) is pushed.
+- **Not Permanent Cloud Hosting:** The temporary GitHub Actions runner process is strictly for automated verification and is terminated immediately after smoke checks complete. The full operational application (live SAS MAS scoring, local MLflow registry, ASTORE verification, and live telemetry) runs locally at `http://localhost:8501`.
+
+### 8.2 Pipeline Stages (`.github/workflows/python-ci.yml`)
+1. **Job 1 — `ci-and-quality-gates`:** Python 3.12 setup, `pip install --no-cache-dir -r requirements.txt`, `pip check`, Ruff linting, project structure validation, offline Pytest (`-m "not integration"`) with coverage & JSON reports, ASTORE check (where present), credential scan, and `python -m utils.quality_gates --ci --pytest-report ci_pytest_report.json`.
+2. **Job 2 — `streamlit-smoke-test` (`needs: ci-and-quality-gates`):** Runs `python scripts/ci_smoke_test.py` to launch temporary Streamlit on `127.0.0.1:8501`, confirm `/_stcore/health` returns HTTP `200 ok`, verify `/` HTTP `200`, smoke-test all 6 pages, and stop the server cleanly.
+3. **Job 3 — `package-release` (`needs: [ci-and-quality-gates, streamlit-smoke-test]`):** Runs `python scripts/package_release.py` to create a versioned `.tar.gz` archive, `SHA256SUMS.txt`, and `release_manifest.json`, strictly excluding `.env`, tokens, `sas_model/*.astore`, `data/zip_freq_mapping.csv`, `mlflow.db`, `Leave it at the default setting/`, and local prediction logs.
+4. **Job 4 — `publish-release` (`needs: [ci-and-quality-gates, streamlit-smoke-test, package-release]`, `if: startsWith(github.ref, 'refs/tags/v')`):** Publishes a versioned **GitHub Release** with checksums and manifest using GitHub's built-in `GITHUB_TOKEN`. Any failure in Jobs 1–3 automatically blocks release publication.
+
+### 8.3 Publishing an Approved Version Release & Version Recovery
+- **Publish a new version release (after PR review & merge to `main`):**
+  ```powershell
+  git tag -a v1.0.0 -m "RodentSense AI v1.0.0"
+  git push origin v1.0.0
+  ```
+- **Version Recovery / Rollback:** All prior GitHub Releases remain preserved with `SHA256SUMS.txt` and `release_manifest.json`. To recover a previous version locally, download the prior release tarball from GitHub Releases, verify its SHA-256 checksum, and check out the corresponding tag (`git checkout v<previous>`).
 
 ---
 
 ## 9. Remaining Limitations & Troubleshooting
 
-- **SAS OAuth Token Expiry:** SAS CLI tokens expire periodically; re-run `sas-viya.exe auth loginCode` and reload `$env:SAS_ACCESS_TOKEN` when HTTP `401` occurs. Automatic token renewal is intentionally not implemented without user authorization.
+- **SAS OAuth Token Expiry:** SAS CLI access tokens expire periodically (typically 1 hour). Refresh using `sas-viya.exe job requests list --limit 1` (built-in refresh token) or re-authenticate via `sas-viya.exe auth loginCode`, then reload `$env:SAS_ACCESS_TOKEN` into session memory.
 - **MLflow Offline:** Pages 3 and 4 gracefully detect an offline MLflow server (`127.0.0.1:5001`) without hanging; start the MLflow server command above and click **Refresh Registry**.
-- **GitHub API HTTP 404:** Expected on private repositories until a read-only `GITHUB_TOKEN` is configured in `.env` or `.streamlit/secrets.toml`.
+- **GitHub Public API Rate Limits:** Unauthenticated requests share a `60 requests/hour` IP quota; Page 6 caches results for 60 seconds and displays the reset timestamp cleanly if exceeded.
 - **Live Drift / Production Accuracy:** Intentionally withheld until sufficient live predictions (`>= 30`) and post-inspection ground-truth labels exist.
