@@ -1,0 +1,5 @@
+# Template showing the expected CSV format for the official SAS training ZIP frequency export.
+# Export the real ZIP frequency table from SAS Viya and save it as:
+#   data/zip_freq_mapping.csv   OR   data/zip_freq_mapping.json
+# Do NOT populate this file with invented or guessed values.
+zip_code,zip_freq_enc

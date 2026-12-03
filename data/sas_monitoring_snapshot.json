@@ -1,0 +1,163 @@
+{
+  "monitoring_type": "historical_sas_model_manager",
+  "source": "SAS Viya Model Manager",
+  "sas_host": "https://vfl-050.engage.sas.com",
+  "project_name": "RodentSense AI",
+  "project_id": "5a6e11b8-a2a5-4ee1-84e8-4af451ce25de",
+  "model_name": "Gradient Boosting (Pipeline 1)",
+  "model_id": "07abc018-a7b3-418e-bd32-eeffd8b2d9e9",
+  "sas_model_version": "1.1",
+  "performance_task_name": "RodentSense AI_Performance",
+  "performance_task_id": "dfd626da-e463-4b41-bfed-89927d98ceeb",
+  "job_id": "e2b5bf89-c5b6-4ccc-b33a-c6579ecf4156",
+  "job_state": "completed",
+  "job_started_utc": "2026-12-02T14:31:40.265Z",
+  "job_completed_utc": "2026-12-02T14:32:16.921Z",
+  "bin_method": "ADAPTIVE",
+  "max_bins": 10,
+  "lift_bins": 20,
+  "total_scored_observations": 1092785,
+  "psi_thresholds": {
+    "moderate": 0.10,
+    "significant": 0.25
+  },
+  "fci_out_of_bounds_count": 17,
+  "fci_affected_variables": [
+    "BOROUGH_BROOKLYN",
+    "BOROUGH_MANHATTAN",
+    "ZIP_FREQ_ENC",
+    "LATITUDE_NORM",
+    "LONGITUDE_NORM",
+    "MONTH_COS",
+    "PROPERTY_PREV_COUNT"
+  ],
+  "periods": [
+    {
+      "period": 1,
+      "label": "Period 1 (Train Baseline)",
+      "observations": 680452,
+      "roc_auc": 0.772184,
+      "gini": 0.544369,
+      "ks": 0.417039,
+      "ase": 0.117247,
+      "rase": 0.342413,
+      "misclassification": 0.118570,
+      "recall": 0.600766,
+      "fpr": 0.183728,
+      "f1": 0.422629,
+      "cum_lift_10": 3.772069
+    },
+    {
+      "period": 2,
+      "label": "Period 2 (Validation)",
+      "observations": 156002,
+      "roc_auc": 0.781676,
+      "gini": 0.563352,
+      "ks": 0.435567,
+      "ase": 0.120984,
+      "rase": 0.347828,
+      "misclassification": 0.123338,
+      "recall": 0.674244,
+      "fpr": 0.238677,
+      "f1": 0.418127,
+      "cum_lift_10": 3.799493
+    },
+    {
+      "period": 3,
+      "label": "Period 3 (Test Split 1)",
+      "observations": 163015,
+      "roc_auc": 0.772750,
+      "gini": 0.545500,
+      "ks": 0.425015,
+      "ase": 0.122987,
+      "rase": 0.350696,
+      "misclassification": 0.116836,
+      "recall": 0.600195,
+      "fpr": 0.175180,
+      "f1": 0.426479,
+      "cum_lift_10": 3.702620
+    },
+    {
+      "period": 4,
+      "label": "Period 4 (Test Split 2)",
+      "observations": 93316,
+      "roc_auc": 0.792195,
+      "gini": 0.584390,
+      "ks": 0.462240,
+      "ase": 0.117200,
+      "rase": 0.342345,
+      "misclassification": 0.112714,
+      "recall": 0.675227,
+      "fpr": 0.212987,
+      "f1": 0.426874,
+      "cum_lift_10": 4.199641
+    }
+  ],
+  "output_drift_psi": [
+    {
+      "variable": "P_RODENT_RISK1",
+      "period_1_status": "Green",
+      "period_2_status": "Red",
+      "period_3_status": "Red",
+      "period_4_status": "Red",
+      "period_1_psi": 0.0,
+      "period_2_psi": 0.329507,
+      "period_3_psi": 0.520440,
+      "period_4_psi": 0.628668
+    },
+    {
+      "variable": "P_RODENT_RISK0",
+      "period_1_status": "Green",
+      "period_2_status": "Red",
+      "period_3_status": "Red",
+      "period_4_status": "Red",
+      "period_1_psi": 0.0,
+      "period_2_psi": 0.329507,
+      "period_3_psi": 0.520440,
+      "period_4_psi": 0.628668
+    },
+    {
+      "variable": "EM_EVENTPROBABILITY",
+      "period_1_status": "Green",
+      "period_2_status": "Red",
+      "period_3_status": "Red",
+      "period_4_status": "Red",
+      "period_1_psi": 0.0,
+      "period_2_psi": 0.329507,
+      "period_3_psi": 0.520440,
+      "period_4_psi": 0.628668
+    },
+    {
+      "variable": "EM_PROBABILITY",
+      "period_1_status": "Green",
+      "period_2_status": "Red",
+      "period_3_status": "Red",
+      "period_4_status": "Red",
+      "period_1_psi": 0.0,
+      "period_2_psi": 0.326747,
+      "period_3_psi": 0.518205,
+      "period_4_psi": 0.627938
+    }
+  ],
+  "input_drift_psi": [
+    {"variable": "YEAR_NORM", "period_2_psi": 11.111621, "period_3_psi": 11.111621, "period_4_psi": 11.111621},
+    {"variable": "PROPERTY_PREV_COUNT", "period_2_psi": 0.680148, "period_3_psi": 1.058209, "period_4_psi": 1.287960},
+    {"variable": "MONTH_COS", "period_2_psi": 0.055967, "period_3_psi": 0.039735, "period_4_psi": 1.349316},
+    {"variable": "DAYS_SINCE_LAST_INSPECTION", "period_2_psi": 0.242854, "period_3_psi": 0.319600, "period_4_psi": 0.483714},
+    {"variable": "PROPERTY_HIST_RISK", "period_2_psi": 0.161468, "period_3_psi": 0.256018, "period_4_psi": 0.340030},
+    {"variable": "LONGITUDE_NORM", "period_2_psi": 0.039971, "period_3_psi": 0.098447, "period_4_psi": 0.271378},
+    {"variable": "PREVIOUS_RESULT", "period_2_psi": 0.223018, "period_3_psi": 0.230319, "period_4_psi": 0.062479},
+    {"variable": "BOROUGH_BROOKLYN", "period_2_psi": 0.036824, "period_3_psi": 0.179941, "period_4_psi": 0.135115},
+    {"variable": "LATITUDE_NORM", "period_2_psi": 0.090249, "period_3_psi": 0.160442, "period_4_psi": 0.116018},
+    {"variable": "ZIP_FREQ_ENC", "period_2_psi": 0.027501, "period_3_psi": 0.063921, "period_4_psi": 0.137596},
+    {"variable": "PROPERTY_PREV_RAT_CASES", "period_2_psi": 0.042247, "period_3_psi": 0.083008, "period_4_psi": 0.110023},
+    {"variable": "BOROUGH_MANHATTAN", "period_2_psi": 0.004407, "period_3_psi": 0.004002, "period_4_psi": 0.004908}
+  ],
+  "input_deviation_index": [
+    {"variable": "YEAR_NORM", "period_1": 0.0, "period_2": 14.4973, "period_3": 14.5405, "period_4": 13.9921},
+    {"variable": "PROPERTY_PREV_COUNT", "period_1": 0.0, "period_2": 0.6807, "period_3": 1.0602, "period_4": 1.2906},
+    {"variable": "MONTH_COS", "period_1": 0.0, "period_2": 0.0560, "period_3": 0.0398, "period_4": 1.8355},
+    {"variable": "DAYS_SINCE_LAST_INSPECTION", "period_1": 0.0, "period_2": 0.2427, "period_3": 0.3192, "period_4": 0.4830},
+    {"variable": "PROPERTY_HIST_RISK", "period_1": 0.0, "period_2": 0.1615, "period_3": 0.2560, "period_4": 0.3401}
+  ]
+}
