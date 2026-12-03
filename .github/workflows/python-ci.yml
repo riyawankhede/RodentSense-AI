@@ -153,10 +153,13 @@ jobs:
       - name: Publish immutable GitHub Release (preserves prior releases for version recovery)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          ARCHIVE=$(ls dist/rodentsense-ai-*.tar.gz)
-          CHECKSUM=$(cat dist/SHA256SUMS.txt)
+          ARCHIVE=$(find dist -type f -name 'rodentsense-ai-*.tar.gz' | head -n 1)
+          SHA_FILE=$(find dist -type f -name 'SHA256SUMS.txt' | head -n 1)
+          MANIFEST_FILE=$(find dist -type f -name 'release_manifest.json' | head -n 1)
+          CHECKSUM=$(cat "$SHA_FILE")
           cat <<EOF > release_notes.md
           ## RodentSense AI Release \`${TAG_NAME}\`
 
@@ -173,6 +176,7 @@ jobs:
           - Continuous Delivery produces verified versioned releases; permanent cloud hosting is intentionally not claimed from temporary CI runners.
           EOF
 
-          gh release create "$TAG_NAME" "$ARCHIVE" dist/SHA256SUMS.txt dist/release_manifest.json \
+          gh release create "$TAG_NAME" "$ARCHIVE" "$SHA_FILE" "$MANIFEST_FILE" \
+            --repo "$GH_REPO" \
             --title "RodentSense AI ${TAG_NAME}" \
             --notes-file release_notes.md
