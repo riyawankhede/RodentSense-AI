@@ -1,0 +1,64 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+data/latest_pytest_report.json
+ci_pytest_report.json
+
+# Local live telemetry & prediction logs (NEVER commit)
+data/live_prediction_log.jsonl
+data/*prediction_log*
+
+# Secrets & credentials (NEVER commit)
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+*credentials*
+*secret*
+*token*
+.sas/
+
+# MLflow local databases & artifacts (NEVER commit)
+mlflow.db
+mlflow.db-*
+*.db
+*.sqlite
+*.sqlite3
+mlruns/
+mlartifacts/
+Leave it at the default setting/
+Leave it at the default setting./
+Leave it at the default setting*/
+
+# Confidential SAS model binaries, ZIP mapping & raw datasets (NEVER commit)
+sas_model/*.astore
+*.astore
+data/*.csv
+!data/zip_freq_mapping.example.csv
+data/zip_freq_mapping.json
+*.parquet
+*.sas7bdat
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
