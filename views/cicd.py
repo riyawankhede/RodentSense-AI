@@ -1,4 +1,4 @@
-"""Page 6: MLOps & CI/CD — Pipeline status, quality gates, pytest, and GitHub Actions."""
+"""Page 6: MLOps & CI/CD — Pipeline status, quality gates, pytest, and live public GitHub Actions."""
 
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ from config import (
     MLFLOW_TRACKING_URI,
 )
 from services.cicd_status import (
+    GITHUB_CACHE_TTL_SECONDS,
+    GitHubWorkflowStatus,
+    clear_github_status_cache,
     fetch_github_actions_status,
     list_local_workflows,
     load_local_pytest_report,
@@ -26,10 +29,17 @@ _CI_BADGE_MAP = {
     "Passed": "rs-badge-low",
     "Failed": "rs-badge-danger",
     "Running": "rs-badge-teal",
+    "Rate limited": "rs-badge-warn",
     "Not authenticated": "rs-badge-warn",
     "Not yet executed": "rs-badge-neutral",
     "Configured locally": "rs-badge-neutral",
 }
+
+
+@st.cache_data(ttl=GITHUB_CACHE_TTL_SECONDS, show_spinner=False)
+def _cached_github_status(repo: str) -> GitHubWorkflowStatus:
+    """Cache public GitHub API responses for 60s to respect unauthenticated rate limits."""
+    return fetch_github_actions_status(repo=repo, use_cache=True)
 
 
 def render_cicd_page() -> None:
@@ -39,7 +49,7 @@ def render_cicd_page() -> None:
         <div class="rs-hero">
             <span class="rs-badge rs-badge-teal">AUTOMATED MLOPS PIPELINE</span>
             <h1>MLOps, Quality Gates & CI/CD Status</h1>
-            <p>Live verification of local quality gates, Pytest report consistency, MLflow availability, GitHub Actions workflows, and honest deployment status.</p>
+            <p>Live verification of local quality gates, Pytest report consistency, MLflow availability, and public GitHub Actions workflow runs.</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -51,12 +61,16 @@ def render_cicd_page() -> None:
             "Run Checks & Refresh", type="primary", use_container_width=True
         )
 
+    if refresh:
+        _cached_github_status.clear()
+        clear_github_status_cache()
+
     if refresh or "cicd_gate_report" not in st.session_state:
-        with st.spinner("Running local quality gates & inspecting GitHub Actions status..."):
+        with st.spinner("Running local quality gates & querying GitHub Actions API..."):
             st.session_state["cicd_gate_report"] = run_all_quality_gates(
                 allow_missing_artifact=False
             )
-            st.session_state["cicd_gh_status"] = fetch_github_actions_status(GITHUB_REPO)
+            st.session_state["cicd_gh_status"] = _cached_github_status(GITHUB_REPO)
             st.session_state["cicd_mlflow_ok"] = ModelRegistryService().is_mlflow_reachable()
 
     gate_report = st.session_state["cicd_gate_report"]
@@ -93,7 +107,7 @@ def render_cicd_page() -> None:
     with r2[0]:
         ci_display = (
             gh_status.ci_state
-            if gh_status.authorized
+            if gh_status.authorized or gh_status.rate_limited
             else (
                 "Configured locally"
                 if GITHUB_WORKFLOW_FILENAME in local_workflows
@@ -103,13 +117,13 @@ def render_cicd_page() -> None:
         render_kpi_card(
             "GitHub Actions CI Status",
             ci_display,
-            f"Repo: {GITHUB_REPO} | Workflow: {GITHUB_WORKFLOW_FILENAME}",
+            f"{GITHUB_REPO} ({gh_status.auth_mode})",
         )
     with r2[1]:
         render_kpi_card(
             "Continuous Deployment",
             "Pending",
-            "No authorized remote deployment target configured",
+            "No remote deployment target approved (no laptop runner)",
         )
 
     st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
@@ -136,7 +150,7 @@ def render_cicd_page() -> None:
         ),
         (
             "Stage 5: Controlled CD",
-            "SAS Studio CI/CD flow (`cicd.yml`) preserved; automated Streamlit CD remains Pending until an authorized target is approved.",
+            "SAS static validation (`cicd.yml`) preserved; automated Streamlit CD remains Pending until a safe cloud/remote target is selected.",
         ),
     ]
     for col, (title, desc) in zip(pcols, pipeline_steps, strict=True):
@@ -181,7 +195,9 @@ def render_cicd_page() -> None:
             if pytest_report.get("success"):
                 st.success(f"Latest verified Pytest run: {summary_text}")
             else:
-                st.error(f"Latest Pytest run did NOT pass strict completeness gate: {summary_text}")
+                st.error(
+                    f"Latest Pytest run did NOT pass strict completeness gate: {summary_text}"
+                )
 
             st.caption(
                 f"**Execution Scope:** {pytest_report.get('execution_scope_label', 'Unknown')} | "
@@ -199,57 +215,79 @@ def render_cicd_page() -> None:
 
     st.markdown("---")
 
-    # 3. Dynamic GitHub Actions Integration (Task 6)
+    # 3. Live Public GitHub Actions Integration
     st.subheader(f"4. GitHub Actions Integration (`{GITHUB_REPO}`)")
     badge_cls = _CI_BADGE_MAP.get(gh_status.ci_state, "rs-badge-neutral")
     st.markdown(
         f'<span class="rs-badge {badge_cls}">GitHub CI State: {gh_status.ci_state}</span>',
         unsafe_allow_html=True,
     )
+
+    quota_info = (
+        f" | API Quota: `{gh_status.rate_limit_remaining}/{gh_status.rate_limit_limit}`"
+        if gh_status.rate_limit_remaining is not None and gh_status.rate_limit_limit is not None
+        else ""
+    )
+    cache_info = " (cached 60s)" if gh_status.from_cache else " (live)"
     st.caption(
-        f"Local workflow file(s): {', '.join(local_workflows) if local_workflows else 'None'}"
+        f"Access Mode: `{gh_status.auth_mode}`{quota_info} | "
+        f"Last Fetched: `{gh_status.fetched_at_utc}`{cache_info} | "
+        f"Local Workflows: {', '.join(local_workflows) if local_workflows else 'None'}"
     )
 
-    if gh_status.authorized:
+    if gh_status.rate_limited:
+        st.warning(gh_status.message)
+    elif gh_status.authorized:
         st.success(gh_status.message)
-        if gh_status.latest_runs:
-            runs_df = pd.DataFrame(
-                [
-                    {
-                        "Workflow": r["workflow_name"],
-                        "Run #": r["run_number"],
-                        "Commit": r["commit_sha"],
-                        "Branch": r["branch"],
-                        "Trigger": r["event"],
-                        "Started (UTC)": r["started_at"],
-                        "Completed (UTC)": r["completed_at"],
-                        "Status": r["status"],
-                        "Conclusion": r["conclusion"],
-                        "URL": r["html_url"],
-                    }
-                    for r in gh_status.latest_runs
-                ]
-            )
-            st.dataframe(
-                runs_df,
-                use_container_width=True,
-                hide_index=True,
-                column_config={
-                    "URL": st.column_config.LinkColumn(
-                        "Workflow URL", display_text="Open Run"
-                    )
-                },
-            )
-        else:
-            st.info("Authenticated with GitHub, but no workflow runs have executed yet.")
     else:
         st.warning(gh_status.message)
 
+    if gh_status.workflows:
+        st.markdown("#### Active Remote GitHub Workflows")
+        st.dataframe(
+            pd.DataFrame(gh_status.workflows).rename(
+                columns={"name": "Workflow Name", "path": "File Path", "state": "State"}
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+    if gh_status.latest_runs:
+        st.markdown("#### Recent GitHub Actions Runs")
+        runs_df = pd.DataFrame(
+            [
+                {
+                    "Workflow": r["workflow_name"],
+                    "Run #": r["run_number"],
+                    "Commit": r["commit_sha"],
+                    "Branch": r["branch"],
+                    "Trigger": r["event"],
+                    "Started (UTC)": r["started_at"],
+                    "Completed (UTC)": r["completed_at"],
+                    "Status": r["status"],
+                    "Conclusion": r["conclusion"],
+                    "URL": r["html_url"],
+                }
+                for r in gh_status.latest_runs
+            ]
+        )
+        st.dataframe(
+            runs_df,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "URL": st.column_config.LinkColumn(
+                    "Workflow URL", display_text="Open Run"
+                )
+            },
+        )
+    elif gh_status.authorized:
+        st.info("Connected to GitHub Actions, but no workflow runs have executed yet.")
+
     st.info(
-        "**Architecture Note on GitHub-Hosted Runners:** GitHub-hosted runners execute offline "
-        "unit tests, linting, security scans, and quality gates (`python-ci.yml`). They cannot "
-        "reach local MLflow (`http://127.0.0.1:5001`) or your local SAS CLI OAuth session. "
-        "The existing SAS static validation workflow (`cicd.yml`) is preserved separately, while "
-        "automated Continuous Deployment (CD) remains explicitly **Pending** until an authorized "
-        "non-Docker deployment target is approved."
+        "**Architecture Note on Public CI vs Deployment:** GitHub-hosted runners execute offline "
+        "unit tests, linting, security scans, and quality gates (`python-ci.yml`) alongside the "
+        "preserved SAS static validation workflow (`cicd.yml`). Because this repository is public, "
+        "no self-hosted runner is installed on a personal laptop, and Continuous Deployment (CD) "
+        "remains explicitly **Pending** until a safe remote deployment target is selected."
     )
