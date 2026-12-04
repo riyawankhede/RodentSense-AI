@@ -43,7 +43,7 @@ def render_overview_page() -> None:
 
     )
         # CI/CD deployment demonstration
-    st.success("RodentSense AI - Live Deployment Update V2.0")
+    st.success("RodentSense AI - Live Deployment Update")
 
     champion = next(
         m for m in VALIDATION_BENCHMARK_MODELS if m["status"] == "Champion"
