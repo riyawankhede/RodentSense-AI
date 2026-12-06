@@ -181,7 +181,7 @@ APP_DISPLAY_VERSION = os.getenv("APP_DISPLAY_VERSION", "v1.1.0")
 DEPLOYMENT_PLATFORM = os.getenv("DEPLOYMENT_PLATFORM", "Streamlit Community Cloud")
 DEPLOYMENT_DEMO_LABEL = os.getenv(
     "DEPLOYMENT_DEMO_LABEL",
-    "Deployment Demo Label: Build v1.1.0 — CI/CD Continuous Deployment Ready",
+    "Continuous Deployment — Successfully Updated",
 )
 
 
