@@ -180,7 +180,7 @@ LIVE_APP_URL = os.getenv("LIVE_APP_URL", "").strip()
 APP_DISPLAY_VERSION = os.getenv("APP_DISPLAY_VERSION", "v1.1.0")
 DEPLOYMENT_PLATFORM = os.getenv("DEPLOYMENT_PLATFORM", "Streamlit Community Cloud")
 DEPLOYMENT_DEMO_LABEL = os.getenv(
-   DEPLOYMENT_DEMO_LABEL = "RodentSense AI - Live CI/CD Demo V2"
+    "DEPLOYMENT_DEMO_LABEL", "RodentSense AI - Live CI/CD Demo V2"
 )
 
 
