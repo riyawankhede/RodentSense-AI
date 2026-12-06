@@ -1,11 +1,10 @@
-name: RodentSense AI — Python CI & Continuous Delivery
+name: RodentSense AI — CI & Continuous Deployment
 
 on:
   push:
-    branches: [main, master, develop, "feat/*", "integration/*"]
-    tags: ["v*.*.*"]
+    branches: [main, develop, "feat/*"]
   pull_request:
-    branches: [main, master]
+    branches: [develop, main]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +12,7 @@ permissions:
 
 jobs:
   ci-and-quality-gates:
-    name: 1. Python 3.12 CI, Tests & Quality Gates
+    name: 1. CI & Quality Gates
     runs-on: ubuntu-latest
 
     steps:
@@ -75,7 +74,7 @@ jobs:
           retention-days: 14
 
   streamlit-smoke-test:
-    name: 2. Temporary Streamlit Health & 6-Page Smoke Test
+    name: 2. Streamlit Smoke Testing
     needs: ci-and-quality-gates
     runs-on: ubuntu-latest
 
@@ -93,90 +92,68 @@ jobs:
           python -m pip install --upgrade pip --no-cache-dir
           python -m pip install --no-cache-dir -r requirements.txt
 
-      - name: Start temporary Streamlit server, verify /_stcore/health & smoke-test all 6 pages
+      - name: Start temporary Streamlit server, verify /_stcore/health & smoke-test all 3 pages
         run: |
           python scripts/ci_smoke_test.py --port 8501 --timeout 45
           echo "## Temporary Streamlit Verification (CI Runner — Not Permanent Hosting)" >> "$GITHUB_STEP_SUMMARY"
           echo "- Health endpoint \`/_stcore/health\`: **HTTP 200 ok**" >> "$GITHUB_STEP_SUMMARY"
-          echo "- All 6 Streamlit pages verified via AppTest: **PASSED**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- All 3 Streamlit pages verified via AppTest: **PASSED**" >> "$GITHUB_STEP_SUMMARY"
 
-  package-release:
-    name: 3. Package Versioned Release Artifact
+  promote-to-production:
+    name: 3. Automatic Production Promotion
     needs: [ci-and-quality-gates, streamlit-smoke-test]
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Build clean versioned release archive & SHA-256 checksums
-        run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            VERSION="${{ github.ref_name }}"
-          else
-            VERSION="ci-${GITHUB_SHA::8}"
-          fi
-          python scripts/package_release.py --version "$VERSION" --commit "${{ github.sha }}" --output-dir dist
-          ls -lh dist/
-          cat dist/SHA256SUMS.txt
-
-      - name: Upload versioned release artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: rodentsense-ai-release-bundle
-          path: |
-            dist/*.tar.gz
-            dist/SHA256SUMS.txt
-            dist/release_manifest.json
-          retention-days: 30
-
-  publish-release:
-    name: 4. Publish GitHub Release (Approved Version Tag Only)
-    needs: [ci-and-quality-gates, streamlit-smoke-test, package-release]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    concurrency:
+      group: production-promotion-main
+      cancel-in-progress: false
 
     steps:
-      - name: Download verified release bundle
-        uses: actions/download-artifact@v4
+      - name: Checkout exact validated commit
+        uses: actions/checkout@v4
         with:
-          name: rodentsense-ai-release-bundle
-          path: dist
+          ref: ${{ github.sha }}
+          fetch-depth: 0
 
-      - name: Publish immutable GitHub Release (preserves prior releases for version recovery)
+      - name: Promote exact validated commit to main (fast-forward only)
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          TAG_NAME: ${{ github.ref_name }}
+          VALIDATED_SHA: ${{ github.sha }}
         run: |
-          ARCHIVE=$(find dist -type f -name 'rodentsense-ai-*.tar.gz' | head -n 1)
-          SHA_FILE=$(find dist -type f -name 'SHA256SUMS.txt' | head -n 1)
-          MANIFEST_FILE=$(find dist -type f -name 'release_manifest.json' | head -n 1)
-          CHECKSUM=$(cat "$SHA_FILE")
-          cat <<EOF > release_notes.md
-          ## RodentSense AI Release \`${TAG_NAME}\`
+          set -euo pipefail
+          git fetch origin main
 
-          Validated and packaged automatically via **GitHub Actions Continuous Delivery** after all CI checks, offline unit tests, quality gates, and temporary Streamlit 6-page smoke checks passed.
+          # Guard 1: Prevent older workflow runs from overwriting newer production commits
+          if git merge-base --is-ancestor "$VALIDATED_SHA" origin/main; then
+            CURRENT_MAIN=$(git rev-parse --short=8 origin/main)
+            echo "Validated commit ${VALIDATED_SHA::8} is already an ancestor of main (${CURRENT_MAIN}). Skipping promotion."
+            echo "## Production Promotion Skipped (Already in Production)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Commit \`${VALIDATED_SHA::8}\` is already present in \`main\` (\`${CURRENT_MAIN}\`). Older runs never overwrite newer production commits." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
 
-          ### Included Release Integrity
-          \`\`\`text
-          ${CHECKSUM}
-          \`\`\`
+          # Guard 2: Reject divergent branches — never create untested merge commits
+          if ! git merge-base --is-ancestor origin/main "$VALIDATED_SHA"; then
+            CURRENT_MAIN=$(git rev-parse --short=8 origin/main)
+            echo "::error::Cannot fast-forward main (${CURRENT_MAIN}) to ${VALIDATED_SHA::8}: branches have diverged. Sync develop with main and re-run CI."
+            exit 1
+          fi
 
-          ### Governance & Security Notes
-          - Confidential local assets (\`.env\`, SAS OAuth tokens, \`sas_model/*.astore\`, \`data/zip_freq_mapping.csv\`, \`mlflow.db\`, and local prediction logs) are strictly excluded.
-          - Previous GitHub Releases remain retained for deterministic version recovery / rollback.
-          - Continuous Delivery produces verified versioned releases; permanent cloud hosting is intentionally not claimed from temporary CI runners.
-          EOF
+          git checkout -B main origin/main
+          git merge --ff-only "$VALIDATED_SHA"
 
-          gh release create "$TAG_NAME" "$ARCHIVE" "$SHA_FILE" "$MANIFEST_FILE" \
-            --repo "$GH_REPO" \
-            --title "RodentSense AI ${TAG_NAME}" \
-            --notes-file release_notes.md
+          # Verify exact promoted commit matches tested SHA
+          PROMOTED_SHA=$(git rev-parse HEAD)
+          if [ "$PROMOTED_SHA" != "$VALIDATED_SHA" ]; then
+            echo "::error::Promoted HEAD (${PROMOTED_SHA}) does not match validated SHA (${VALIDATED_SHA})."
+            exit 1
+          fi
+
+          # Non-force push ensures GitHub also rejects any concurrent non-fast-forward update
+          git push origin main
+
+          echo "## Automatic Production Promotion Completed (Fast-Forward Only)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Promoted exact validated commit: \`${VALIDATED_SHA::8}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Target production branch: \`main\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Next step: **Streamlit Community Cloud** independently detects the \`main\` branch update and redeploys the hosted app. CI promotion confirms the \`main\` branch update, not Streamlit Cloud build completion." >> "$GITHUB_STEP_SUMMARY"

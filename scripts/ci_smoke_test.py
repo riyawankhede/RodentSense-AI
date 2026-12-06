@@ -1,9 +1,9 @@
-"""Temporary Streamlit health-check and 6-page smoke test for GitHub Actions CI.
+"""Temporary Streamlit health-check and 3-page smoke test for GitHub Actions CI.
 
 Starts Streamlit briefly on localhost (127.0.0.1:8501), verifies:
 1. HTTP 200 `ok` from `/_stcore/health`
 2. HTTP 200 response from `/`
-3. Zero exceptions across all 6 application pages via Streamlit AppTest
+3. Zero exceptions across all 3 application pages via Streamlit AppTest
 Then cleanly terminates the temporary process.
 
 Note: This is temporary CI verification on the runner, NOT permanent hosting.
@@ -24,10 +24,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 PAGES = [
     "Project Overview",
     "Live Risk Prediction",
-    "Model Performance",
-    "Model Registry & Versioning",
-    "Model Monitoring",
-    "MLOps & CI/CD",
+    "CI/CD & Deployment",
 ]
 
 
@@ -64,8 +61,8 @@ def verify_root_page(base_url: str) -> str:
     return f"HTTP {resp.status_code} ({len(resp.text)} bytes)"
 
 
-def run_six_page_apptest(app_path: Path) -> None:
-    """Render all 6 Streamlit pages via AppTest and assert zero exceptions."""
+def run_three_page_apptest(app_path: Path) -> None:
+    """Render all 3 Streamlit pages via AppTest and assert zero exceptions."""
     from streamlit.testing.v1 import AppTest
 
     at = AppTest.from_file(str(app_path), default_timeout=25)
@@ -83,7 +80,7 @@ def run_six_page_apptest(app_path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run temporary Streamlit health check and 6-page smoke verification."
+        description="Run temporary Streamlit health check and 3-page smoke verification."
     )
     parser.add_argument("--port", type=int, default=8501, help="Temporary localhost port.")
     parser.add_argument("--timeout", type=int, default=45, help="Startup wait timeout in seconds.")
@@ -139,9 +136,9 @@ def main(argv: list[str] | None = None) -> int:
         print("[SMOKE] Stopped temporary Streamlit process cleanly.")
 
     if not args.skip_apptest:
-        run_six_page_apptest(app_path)
+        run_three_page_apptest(app_path)
 
-    print("[SMOKE] ALL STREAMLIT HEALTH AND 6-PAGE SMOKE CHECKS PASSED.")
+    print("[SMOKE] ALL STREAMLIT HEALTH AND 3-PAGE SMOKE CHECKS PASSED.")
     return 0
 
 

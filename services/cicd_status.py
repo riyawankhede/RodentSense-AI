@@ -1,13 +1,15 @@
-"""CI/CD, GitHub Actions, GitHub Releases, and local test report inspection service.
+"""CI/CD, GitHub Actions, production branch, build metadata, and test report service.
 
 Supports unauthenticated public GitHub REST API requests (with 60s TTL caching
 and explicit HTTP 403/429 rate-limit handling) as well as optional `GITHUB_TOKEN`
-for higher rate limits. Never hardcodes tokens or fabricates CI/release results.
+for higher rate limits. Never hardcodes tokens or fabricates CI/deployment results.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import time
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -17,15 +19,27 @@ from typing import Any
 import requests
 
 from config import (
+    APP_DISPLAY_VERSION,
     BASE_DIR,
+    DEPLOYMENT_PLATFORM,
     GITHUB_REPO,
+    GITHUB_WORKFLOW_FILENAME,
+    LIVE_APP_URL,
+    PRODUCTION_BRANCH,
     PYTEST_REPORT_PATH,
     get_secret,
 )
 
 GITHUB_CACHE_TTL_SECONDS = 60
 _GITHUB_STATUS_CACHE: dict[str, tuple[float, GitHubWorkflowStatus]] = {}
-_GITHUB_RELEASES_CACHE: dict[str, tuple[float, GitHubReleaseStatus]] = {}
+_GITHUB_JOBS_CACHE: dict[str, tuple[float, GitHubRunJobsStatus]] = {}
+_GITHUB_BRANCH_CACHE: dict[str, tuple[float, GitHubBranchStatus]] = {}
+
+PIPELINE_JOBS: list[tuple[str, tuple[str, ...]]] = [
+    ("CI & Quality Gates", ("quality gates", "ci-and-quality-gates", "python 3.12 ci")),
+    ("Streamlit Smoke Testing", ("smoke", "streamlit")),
+    ("Automatic Production Promotion", ("promotion", "promote")),
+]
 
 
 @dataclass
@@ -35,7 +49,7 @@ class GitHubWorkflowStatus:
     repo: str
     reachable: bool
     authorized: bool
-    ci_state: str = "Not authenticated"  # Configured locally | Not authenticated | Running | Passed | Failed | Not yet executed | Rate limited
+    ci_state: str = "Unavailable"
     auth_mode: str = "Public API (unauthenticated)"
     rate_limited: bool = False
     rate_limit_remaining: int | None = None
@@ -51,30 +65,47 @@ class GitHubWorkflowStatus:
 
 
 @dataclass
-class GitHubReleaseStatus:
-    """Actual GitHub Releases state retrieved via GitHub REST API (Continuous Delivery)."""
+class GitHubRunJobsStatus:
+    """Actual per-job execution state for a specific GitHub Actions workflow run."""
 
     repo: str
+    run_id: int
     reachable: bool
-    delivery_state: str = "Not yet published"  # Published | Not yet published | Rate limited | Unreachable
-    auth_mode: str = "Public API (unauthenticated)"
     rate_limited: bool = False
     rate_limit_remaining: int | None = None
     rate_limit_limit: int | None = None
     rate_limit_reset_utc: str | None = None
-    fetched_at_utc: str = field(
-        default_factory=lambda: datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
-    )
     from_cache: bool = False
-    latest_release: dict[str, Any] | None = None
-    releases: list[dict[str, Any]] = field(default_factory=list)
+    jobs: list[dict[str, Any]] = field(default_factory=list)
+    message: str = ""
+
+
+@dataclass
+class GitHubBranchStatus:
+    """Actual latest commit state for a GitHub branch (e.g., production `main`)."""
+
+    repo: str
+    branch: str
+    reachable: bool
+    rate_limited: bool = False
+    rate_limit_remaining: int | None = None
+    rate_limit_limit: int | None = None
+    rate_limit_reset_utc: str | None = None
+    from_cache: bool = False
+    commit_sha: str | None = None
+    commit_sha_full: str | None = None
+    commit_message: str | None = None
+    commit_date_utc: str | None = None
+    protected: bool | None = None
+    html_url: str | None = None
     message: str = ""
 
 
 def clear_github_status_cache() -> None:
-    """Clear in-process GitHub Actions and GitHub Releases API caches."""
+    """Clear in-process GitHub Actions, Jobs, and Branch API caches."""
     _GITHUB_STATUS_CACHE.clear()
-    _GITHUB_RELEASES_CACHE.clear()
+    _GITHUB_JOBS_CACHE.clear()
+    _GITHUB_BRANCH_CACHE.clear()
 
 
 def list_local_workflows(base_dir: Path = BASE_DIR) -> list[str]:
@@ -87,20 +118,235 @@ def list_local_workflows(base_dir: Path = BASE_DIR) -> list[str]:
     )
 
 
+def _format_duration(started_at: str | None, completed_at: str | None) -> str:
+    """Compute a human-readable execution duration from two ISO-8601 UTC timestamps."""
+    if not started_at or not completed_at:
+        return "In progress"
+    try:
+        t0 = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+        t1 = datetime.fromisoformat(str(completed_at).replace("Z", "+00:00"))
+        secs = max(0, int((t1 - t0).total_seconds()))
+        mins, rem = divmod(secs, 60)
+        return f"{mins}m {rem}s" if mins else f"{rem}s"
+    except ValueError:
+        return "N/A"
+
+
+def normalize_job_status(status: str | None, conclusion: str | None) -> str:
+    """Normalize GitHub Actions run/job status & conclusion to a clear UI state."""
+    st_val = str(status or "").strip().lower()
+    conc_val = str(conclusion or "").strip().lower()
+
+    if st_val in ("queued", "waiting", "pending", "requested"):
+        return "Queued"
+    if st_val == "in_progress":
+        return "Running"
+    if st_val == "completed" or conc_val:
+        if conc_val == "success":
+            return "Passed"
+        if conc_val in ("skipped", "neutral"):
+            return "Skipped"
+        if conc_val in ("failure", "timed_out", "cancelled", "action_required"):
+            return "Failed"
+    return "Unavailable"
+
+
 def _derive_ci_state(latest_runs: list[dict[str, Any]]) -> str:
     """Map latest GitHub Actions run status/conclusion to normalized UI state."""
     if not latest_runs:
-        return "Not yet executed"
+        return "Unavailable"
     latest = latest_runs[0]
-    status = str(latest.get("status", "")).lower()
-    conclusion = str(latest.get("conclusion", "")).lower()
-    if status in ("queued", "in_progress", "waiting", "pending", "requested"):
-        return "Running"
-    if conclusion == "success":
-        return "Passed"
-    if conclusion in ("failure", "timed_out", "cancelled", "action_required"):
-        return "Failed"
-    return "Not yet executed"
+    return normalize_job_status(latest.get("status"), latest.get("conclusion"))
+
+
+def select_primary_workflow_run(
+    latest_runs: list[dict[str, Any]],
+    workflow_filename: str = GITHUB_WORKFLOW_FILENAME,
+) -> dict[str, Any] | None:
+    """Select the most recent run for the primary Python CI/CD workflow."""
+    if not latest_runs:
+        return None
+    target = workflow_filename.lower()
+    for run in latest_runs:
+        wf_path = str(run.get("workflow_path") or "").lower()
+        wf_name = str(run.get("workflow_name") or "").lower()
+        if (
+            wf_path.endswith(target)
+            or "python ci" in wf_name
+            or "ci & continuous deployment" in wf_name
+        ):
+            return run
+    return latest_runs[0]
+
+
+def map_pipeline_jobs(
+    raw_jobs: list[dict[str, Any]],
+    *,
+    run_status: str = "completed",
+    api_available: bool = True,
+) -> list[dict[str, Any]]:
+    """Map actual GitHub Actions run jobs onto the three canonical CI/CD stages."""
+    if not api_available:
+        return [
+            {
+                "job_name": display_name,
+                "github_name": display_name,
+                "status": "Unavailable",
+                "duration": "—",
+                "html_url": None,
+            }
+            for display_name, _ in PIPELINE_JOBS
+        ]
+
+    mapped: list[dict[str, Any]] = []
+    run_state = normalize_job_status(run_status, None)
+
+    for display_name, markers in PIPELINE_JOBS:
+        matched = next(
+            (
+                job
+                for job in raw_jobs
+                if any(m in str(job.get("name") or "").lower() for m in markers)
+            ),
+            None,
+        )
+        if matched is not None:
+            norm = normalize_job_status(matched.get("status"), matched.get("conclusion"))
+            duration = (
+                _format_duration(matched.get("started_at"), matched.get("completed_at"))
+                if norm in ("Passed", "Failed")
+                else ("In progress" if norm == "Running" else "—")
+            )
+            mapped.append(
+                {
+                    "job_name": display_name,
+                    "github_name": matched.get("name") or display_name,
+                    "status": norm,
+                    "duration": duration,
+                    "html_url": matched.get("html_url"),
+                }
+            )
+        else:
+            if run_state in ("Running", "Queued"):
+                fallback_status = "Queued"
+            elif run_status == "completed":
+                fallback_status = "Skipped"
+            else:
+                fallback_status = "Unavailable"
+            mapped.append(
+                {
+                    "job_name": display_name,
+                    "github_name": display_name,
+                    "status": fallback_status,
+                    "duration": "—",
+                    "html_url": None,
+                }
+            )
+    return mapped
+
+
+def get_running_build_info(base_dir: Path = BASE_DIR) -> dict[str, Any]:
+    """Return honest running build metadata separating display version from Git SHA."""
+    commit_full: str | None = None
+    commit_source = "Unverified (manual display version only)"
+
+    for env_key in (
+        "APP_BUILD_SHA",
+        "STREAMLIT_GIT_COMMIT_SHA",
+        "GITHUB_SHA",
+        "SOURCE_VERSION",
+    ):
+        val = (os.getenv(env_key) or "").strip()
+        if val:
+            commit_full = val
+            commit_source = f"Environment ({env_key})"
+            break
+
+    if not commit_full:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(base_dir), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            sha = (proc.stdout or "").strip()
+            if proc.returncode == 0 and len(sha) >= 7:
+                commit_full = sha
+                commit_source = "Verified Git HEAD"
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    is_streamlit_cloud = (
+        bool(os.getenv("STREAMLIT_SHARING_MODE"))
+        or bool(os.getenv("STREAMLIT_CLOUD"))
+        or "/mount/src" in str(base_dir).replace("\\", "/")
+    )
+
+    live_url = (get_secret("LIVE_APP_URL") or LIVE_APP_URL or "").strip() or None
+
+    return {
+        "display_version": APP_DISPLAY_VERSION,
+        "commit_sha": commit_full[:8] if commit_full else None,
+        "commit_sha_full": commit_full,
+        "commit_source": commit_source,
+        "hosting_platform": DEPLOYMENT_PLATFORM,
+        "production_branch": PRODUCTION_BRANCH,
+        "live_app_url": live_url,
+        "runtime_environment": (
+            "Streamlit Community Cloud" if is_streamlit_cloud else "Local Runtime"
+        ),
+    }
+
+
+def evaluate_deployment_verification(
+    build_info: dict[str, Any],
+    prod_branch: GitHubBranchStatus | None,
+) -> dict[str, str]:
+    """Honestly compare running application commit against latest production commit."""
+    running_sha = build_info.get("commit_sha")
+    running_full = str(build_info.get("commit_sha_full") or "")
+    branch_name = (prod_branch.branch if prod_branch else PRODUCTION_BRANCH)
+
+    if not running_sha:
+        return {
+            "status": "Unverified",
+            "details": (
+                "Running application commit SHA cannot be verified in this runtime; "
+                "display version is manually configured."
+            ),
+        }
+
+    if prod_branch is None or not prod_branch.reachable or not prod_branch.commit_sha:
+        return {
+            "status": "Unavailable",
+            "details": (
+                f"Unable to retrieve latest `{branch_name}` commit from GitHub for verification."
+            ),
+        }
+
+    prod_full = str(prod_branch.commit_sha_full or prod_branch.commit_sha)
+    matches = (
+        (running_full and prod_full and (running_full.startswith(prod_full) or prod_full.startswith(running_full)))
+        or running_sha == prod_branch.commit_sha
+    )
+    if matches:
+        return {
+            "status": "Verified",
+            "details": (
+                f"Running commit `{running_sha}` matches latest `{branch_name}` commit "
+                f"({build_info.get('runtime_environment', 'Runtime')})."
+            ),
+        }
+
+    return {
+        "status": "Out of Sync",
+        "details": (
+            f"Running commit `{running_sha}` differs from latest `{branch_name}` commit "
+            f"`{prod_branch.commit_sha}` (deployment may be pending or running another branch)."
+        ),
+    }
 
 
 def _parse_rate_limit_headers(
@@ -148,6 +394,17 @@ def _is_rate_limited(response: requests.Response, remaining: int | None) -> bool
     return False
 
 
+def _github_headers(resolved_token: str | None) -> dict[str, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "RodentSense-AI-MLOps",
+    }
+    if resolved_token:
+        headers["Authorization"] = f"Bearer {resolved_token}"
+    return headers
+
+
 def fetch_github_actions_status(
     repo: str = GITHUB_REPO,
     timeout: int = 8,
@@ -175,14 +432,7 @@ def fetch_github_actions_status(
     ):
         return replace(cached_entry[1], from_cache=True)
 
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "RodentSense-AI-MLOps",
-    }
-    if resolved_token:
-        headers["Authorization"] = f"Bearer {resolved_token}"
-
+    headers = _github_headers(resolved_token)
     runs_url = f"https://api.github.com/repos/{repo}/actions/runs?per_page=10"
     workflows_url = f"https://api.github.com/repos/{repo}/actions/workflows"
 
@@ -228,7 +478,7 @@ def fetch_github_actions_status(
                 repo=repo,
                 reachable=True,
                 authorized=False,
-                ci_state="Not authenticated",
+                ci_state="Unavailable",
                 auth_mode=auth_mode,
                 rate_limit_remaining=rem,
                 rate_limit_limit=lim,
@@ -277,29 +527,40 @@ def fetch_github_actions_status(
         if runs_resp.status_code == 200:
             for r in runs_resp.json().get("workflow_runs", []):
                 head_sha = str(r.get("head_sha") or "")
+                head_commit = r.get("head_commit") if isinstance(r.get("head_commit"), dict) else {}
+                raw_msg = str(head_commit.get("message") or r.get("display_title") or "")
+                commit_msg = raw_msg.splitlines()[0].strip() if raw_msg.strip() else "N/A"
                 status = str(r.get("status") or "unknown")
-                completed_at = (
-                    r.get("updated_at")
+                started_at = r.get("run_started_at") or r.get("created_at")
+                completed_at = r.get("updated_at") if status == "completed" else "In progress"
+                duration = (
+                    _format_duration(started_at, r.get("updated_at"))
                     if status == "completed"
                     else "In progress"
                 )
                 latest_runs.append(
                     {
+                        "id": r.get("id"),
                         "workflow_name": r.get("name"),
+                        "workflow_path": r.get("path"),
                         "run_number": r.get("run_number"),
                         "commit_sha": head_sha[:8] if head_sha else "N/A",
                         "commit_sha_full": head_sha,
+                        "commit_message": commit_msg,
                         "branch": r.get("head_branch"),
                         "event": r.get("event"),
-                        "started_at": r.get("run_started_at") or r.get("created_at"),
+                        "started_at": started_at,
                         "completed_at": completed_at,
+                        "execution_time": duration,
                         "status": status,
                         "conclusion": r.get("conclusion") or "in_progress",
+                        "normalized_status": normalize_job_status(status, r.get("conclusion")),
                         "html_url": r.get("html_url"),
                     }
                 )
 
-        ci_state = _derive_ci_state(latest_runs)
+        primary = select_primary_workflow_run(latest_runs)
+        ci_state = _derive_ci_state([primary] if primary else latest_runs)
         quota_note = (
             f" | Rate limit: {rem}/{lim} remaining"
             if rem is not None and lim is not None
@@ -331,31 +592,28 @@ def fetch_github_actions_status(
             repo=repo,
             reachable=False,
             authorized=False,
-            ci_state="Configured locally",
+            ci_state="Unavailable",
             auth_mode=auth_mode,
             message=f"Could not reach GitHub API: {exc}",
         )
 
 
-def fetch_github_releases(
+def fetch_workflow_run_jobs(
+    run_id: int,
     repo: str = GITHUB_REPO,
+    run_status: str = "completed",
     timeout: int = 8,
     token: str | None = None,
     use_cache: bool = True,
     force_refresh: bool = False,
     cache_ttl_seconds: int = GITHUB_CACHE_TTL_SECONDS,
-) -> GitHubReleaseStatus:
-    """Query public GitHub Releases API to display actual versioned Continuous Delivery releases."""
+) -> GitHubRunJobsStatus:
+    """Query GitHub REST API for actual job statuses of a workflow run."""
     resolved_token = token if token is not None else get_secret("GITHUB_TOKEN")
-    auth_mode = (
-        "Authenticated (GITHUB_TOKEN)"
-        if resolved_token
-        else "Public API (unauthenticated)"
-    )
-    cache_key = f"{repo}|releases|{'auth' if resolved_token else 'public'}"
+    cache_key = f"{repo}|jobs|{run_id}|{'auth' if resolved_token else 'public'}"
 
     now_mono = time.monotonic()
-    cached_entry = _GITHUB_RELEASES_CACHE.get(cache_key)
+    cached_entry = _GITHUB_JOBS_CACHE.get(cache_key)
     if (
         use_cache
         and not force_refresh
@@ -364,15 +622,8 @@ def fetch_github_releases(
     ):
         return replace(cached_entry[1], from_cache=True)
 
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "RodentSense-AI-MLOps",
-    }
-    if resolved_token:
-        headers["Authorization"] = f"Bearer {resolved_token}"
-
-    url = f"https://api.github.com/repos/{repo}/releases?per_page=10"
+    headers = _github_headers(resolved_token)
+    url = f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/jobs?per_page=20"
 
     try:
         resp = requests.get(url, headers=headers, timeout=timeout, verify=True)
@@ -388,90 +639,153 @@ def fetch_github_releases(
                     rate_limit_limit=lim,
                     rate_limit_reset_utc=reset_utc,
                     from_cache=True,
-                    message=f"GitHub Releases API rate limit reached.{reset_note} Showing cached release history.",
+                    message=f"GitHub Jobs API rate limit reached.{reset_note} Showing cached jobs.",
                 )
-            return GitHubReleaseStatus(
+            return GitHubRunJobsStatus(
                 repo=repo,
+                run_id=run_id,
                 reachable=True,
-                delivery_state="Rate limited",
-                auth_mode=auth_mode,
                 rate_limited=True,
                 rate_limit_remaining=rem,
                 rate_limit_limit=lim,
                 rate_limit_reset_utc=reset_utc,
-                message=f"GitHub Releases API rate limit exceeded ({auth_mode}).{reset_note}",
+                jobs=map_pipeline_jobs([], api_available=False),
+                message=f"GitHub Jobs API rate limit exceeded.{reset_note}",
             )
 
         if resp.status_code >= 400:
-            return GitHubReleaseStatus(
+            return GitHubRunJobsStatus(
                 repo=repo,
+                run_id=run_id,
                 reachable=True,
-                delivery_state="Unreachable",
-                auth_mode=auth_mode,
                 rate_limit_remaining=rem,
                 rate_limit_limit=lim,
                 rate_limit_reset_utc=reset_utc,
-                message=f"GitHub Releases API returned HTTP {resp.status_code}.",
+                jobs=map_pipeline_jobs([], api_available=False),
+                message=f"GitHub Jobs API returned HTTP {resp.status_code}.",
             )
 
-        raw_releases = resp.json()
-        releases: list[dict[str, Any]] = []
-        if isinstance(raw_releases, list):
-            for rel in raw_releases:
-                if not isinstance(rel, dict) or rel.get("draft"):
-                    continue
-                assets = [
-                    {
-                        "name": a.get("name"),
-                        "size_bytes": a.get("size"),
-                        "download_url": a.get("browser_download_url"),
-                    }
-                    for a in (rel.get("assets") or [])
-                    if isinstance(a, dict)
-                ]
-                releases.append(
-                    {
-                        "tag_name": rel.get("tag_name"),
-                        "name": rel.get("name") or rel.get("tag_name"),
-                        "target_commitish": rel.get("target_commitish"),
-                        "published_at": rel.get("published_at") or rel.get("created_at"),
-                        "prerelease": bool(rel.get("prerelease", False)),
-                        "asset_count": len(assets),
-                        "assets": assets,
-                        "html_url": rel.get("html_url"),
-                    }
-                )
-
-        latest = releases[0] if releases else None
-        delivery_state = "Published" if latest is not None else "Not yet published"
-        msg = (
-            f"Latest GitHub Release: {latest['tag_name']} ({len(releases)} total release(s) retained for version recovery)."
-            if latest
-            else "No GitHub Release has been published yet. Push an approved version tag (e.g., v1.0.0) after CI passes to publish."
-        )
-        result = GitHubReleaseStatus(
+        raw_jobs = resp.json().get("jobs", [])
+        mapped_jobs = map_pipeline_jobs(raw_jobs, run_status=run_status, api_available=True)
+        result = GitHubRunJobsStatus(
             repo=repo,
+            run_id=run_id,
             reachable=True,
-            delivery_state=delivery_state,
-            auth_mode=auth_mode,
-            rate_limited=False,
             rate_limit_remaining=rem,
             rate_limit_limit=lim,
             rate_limit_reset_utc=reset_utc,
-            latest_release=latest,
-            releases=releases,
-            message=msg,
+            jobs=mapped_jobs,
+            message=f"Loaded {len(raw_jobs)} GitHub Actions job(s) for run {run_id}.",
         )
         if use_cache:
-            _GITHUB_RELEASES_CACHE[cache_key] = (now_mono, result)
+            _GITHUB_JOBS_CACHE[cache_key] = (now_mono, result)
         return result
     except requests.RequestException as exc:
-        return GitHubReleaseStatus(
+        return GitHubRunJobsStatus(
             repo=repo,
+            run_id=run_id,
             reachable=False,
-            delivery_state="Unreachable",
-            auth_mode=auth_mode,
-            message=f"Could not reach GitHub Releases API: {exc}",
+            jobs=map_pipeline_jobs([], api_available=False),
+            message=f"Could not reach GitHub Jobs API: {exc}",
+        )
+
+
+def fetch_branch_head(
+    branch: str = PRODUCTION_BRANCH,
+    repo: str = GITHUB_REPO,
+    timeout: int = 8,
+    token: str | None = None,
+    use_cache: bool = True,
+    force_refresh: bool = False,
+    cache_ttl_seconds: int = GITHUB_CACHE_TTL_SECONDS,
+) -> GitHubBranchStatus:
+    """Query GitHub REST API for the latest commit on a repository branch."""
+    resolved_token = token if token is not None else get_secret("GITHUB_TOKEN")
+    cache_key = f"{repo}|branch|{branch}|{'auth' if resolved_token else 'public'}"
+
+    now_mono = time.monotonic()
+    cached_entry = _GITHUB_BRANCH_CACHE.get(cache_key)
+    if (
+        use_cache
+        and not force_refresh
+        and cached_entry is not None
+        and (now_mono - cached_entry[0]) < cache_ttl_seconds
+    ):
+        return replace(cached_entry[1], from_cache=True)
+
+    headers = _github_headers(resolved_token)
+    url = f"https://api.github.com/repos/{repo}/branches/{branch}"
+
+    try:
+        resp = requests.get(url, headers=headers, timeout=timeout, verify=True)
+        rem, lim, reset_utc = _parse_rate_limit_headers(resp.headers)
+
+        if _is_rate_limited(resp, rem):
+            reset_note = f" Resets at {reset_utc}." if reset_utc else ""
+            if cached_entry is not None:
+                return replace(
+                    cached_entry[1],
+                    rate_limited=True,
+                    rate_limit_remaining=rem,
+                    rate_limit_limit=lim,
+                    rate_limit_reset_utc=reset_utc,
+                    from_cache=True,
+                    message=f"GitHub Branch API rate limit reached.{reset_note} Showing cached branch head.",
+                )
+            return GitHubBranchStatus(
+                repo=repo,
+                branch=branch,
+                reachable=True,
+                rate_limited=True,
+                rate_limit_remaining=rem,
+                rate_limit_limit=lim,
+                rate_limit_reset_utc=reset_utc,
+                message=f"GitHub Branch API rate limit exceeded.{reset_note}",
+            )
+
+        if resp.status_code >= 400:
+            return GitHubBranchStatus(
+                repo=repo,
+                branch=branch,
+                reachable=False,
+                rate_limit_remaining=rem,
+                rate_limit_limit=lim,
+                rate_limit_reset_utc=reset_utc,
+                message=f"GitHub Branch API returned HTTP {resp.status_code} for branch '{branch}'.",
+            )
+
+        data = resp.json()
+        commit_obj = data.get("commit") if isinstance(data.get("commit"), dict) else {}
+        commit_meta = commit_obj.get("commit") if isinstance(commit_obj.get("commit"), dict) else {}
+        committer = commit_meta.get("committer") if isinstance(commit_meta.get("committer"), dict) else {}
+        sha_full = str(commit_obj.get("sha") or "")
+        raw_msg = str(commit_meta.get("message") or "")
+        first_line = raw_msg.splitlines()[0].strip() if raw_msg.strip() else "N/A"
+
+        result = GitHubBranchStatus(
+            repo=repo,
+            branch=branch,
+            reachable=True,
+            rate_limit_remaining=rem,
+            rate_limit_limit=lim,
+            rate_limit_reset_utc=reset_utc,
+            commit_sha=sha_full[:8] if sha_full else None,
+            commit_sha_full=sha_full or None,
+            commit_message=first_line,
+            commit_date_utc=committer.get("date"),
+            protected=bool(data.get("protected", False)),
+            html_url=commit_obj.get("html_url"),
+            message=f"Loaded latest commit for branch '{branch}'.",
+        )
+        if use_cache:
+            _GITHUB_BRANCH_CACHE[cache_key] = (now_mono, result)
+        return result
+    except requests.RequestException as exc:
+        return GitHubBranchStatus(
+            repo=repo,
+            branch=branch,
+            reachable=False,
+            message=f"Could not reach GitHub Branch API: {exc}",
         )
 
 

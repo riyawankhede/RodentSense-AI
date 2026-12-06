@@ -1,64 +1,38 @@
-"""Streamlit view modules and shared UI helpers for RodentSense AI."""
+"""Streamlit view modules and minimal shared UI helpers for RodentSense AI."""
 
 from __future__ import annotations
 
 import html
 
-import plotly.graph_objects as go
 import streamlit as st
 
+_STATUS_BADGE_CLASSES = {
+    "passed": "rs-badge-passed",
+    "verified": "rs-badge-passed",
+    "low risk": "rs-badge-passed",
+    "failed": "rs-badge-failed",
+    "running": "rs-badge-running",
+    "queued": "rs-badge-queued",
+    "out of sync": "rs-badge-queued",
+    "rate limited": "rs-badge-queued",
+    "skipped": "rs-badge-skipped",
+    "unverified": "rs-badge-skipped",
+    "unavailable": "rs-badge-skipped",
+    "high risk": "rs-badge-high",
+}
 
-def apply_plotly_theme(
-    fig: go.Figure,
-    height: int = 410,
-    legend_below: bool = False,
-) -> go.Figure:
-    """Apply consistent dark navy and teal styling with non-overlapping margins.
 
-    Guarantees chart titles are never clipped and never collide with legends.
-    """
-    bottom_margin = 96 if legend_below else 64
-    top_margin = 76
-
-    layout_kwargs: dict = {
-        "height": height,
-        "paper_bgcolor": "rgba(0,0,0,0)",
-        "plot_bgcolor": "rgba(19, 31, 61, 0.55)",
-        "font": {"color": "#E6EDF7", "family": "Inter, Segoe UI, sans-serif", "size": 12},
-        "margin": {"l": 60, "r": 28, "t": top_margin, "b": bottom_margin},
-        "title": {
-            "x": 0.01,
-            "xanchor": "left",
-            "y": 0.96,
-            "yanchor": "top",
-            "font": {"size": 15, "color": "#F8FAFC"},
-        },
-    }
-
-    if legend_below:
-        layout_kwargs["legend"] = {
-            "orientation": "h",
-            "yanchor": "top",
-            "y": -0.22,
-            "xanchor": "center",
-            "x": 0.5,
-            "bgcolor": "rgba(0,0,0,0)",
-        }
-
-    fig.update_layout(**layout_kwargs)
-    fig.update_xaxes(
-        automargin=True,
-        gridcolor="rgba(148, 163, 184, 0.14)",
-        zerolinecolor="rgba(148, 163, 184, 0.22)",
-        title_standoff=12,
+def render_page_header(title: str, subtitle: str) -> None:
+    """Render a compact, consistent page title header."""
+    st.markdown(
+        f"""
+        <div class="rs-page-header">
+            <h1>{html.escape(title)}</h1>
+            <p>{html.escape(subtitle)}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    fig.update_yaxes(
-        automargin=True,
-        gridcolor="rgba(148, 163, 184, 0.14)",
-        zerolinecolor="rgba(148, 163, 184, 0.22)",
-        title_standoff=12,
-    )
-    return fig
 
 
 def render_kpi_card(
@@ -67,7 +41,7 @@ def render_kpi_card(
     subtitle: str = "",
     wrap_value: bool = False,
 ) -> None:
-    """Render a uniform-height themed KPI card without awkward text wrapping."""
+    """Render a simple uniform-height KPI/info card."""
     safe_label = html.escape(str(label))
     safe_value = html.escape(str(value))
     safe_sub = html.escape(str(subtitle)) if subtitle else ""
@@ -83,3 +57,9 @@ def render_kpi_card(
         """,
         unsafe_allow_html=True,
     )
+
+
+def status_badge_html(label: str) -> str:
+    """Return an HTML status pill badge for CI/CD and prediction states."""
+    css_cls = _STATUS_BADGE_CLASSES.get(label.strip().lower(), "rs-badge-skipped")
+    return f'<span class="rs-badge {css_cls}">{html.escape(label)}</span>'

@@ -169,6 +169,20 @@ CHAMPION_RUN_ID = os.getenv(
 # ---------------------------------------------------------------------------
 GITHUB_REPO = os.getenv("GITHUB_REPO", "riyawankhede/RodentSense-AI")
 GITHUB_WORKFLOW_FILENAME = "python-ci.yml"
+GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
+GITHUB_ACTIONS_URL = f"{GITHUB_REPO_URL}/actions"
+DEVELOPMENT_BRANCH = os.getenv("DEVELOPMENT_BRANCH", "develop")
+PRODUCTION_BRANCH = os.getenv("PRODUCTION_BRANCH", "main")
+LIVE_APP_URL = os.getenv("LIVE_APP_URL", "").strip()
+
+# Manually configured application display version & live CD demo banner
+# (distinct from any verified running Git commit SHA).
+APP_DISPLAY_VERSION = os.getenv("APP_DISPLAY_VERSION", "v1.1.0")
+DEPLOYMENT_PLATFORM = os.getenv("DEPLOYMENT_PLATFORM", "Streamlit Community Cloud")
+DEPLOYMENT_DEMO_LABEL = os.getenv(
+    "DEPLOYMENT_DEMO_LABEL",
+    "Deployment Demo Label: Build v1.1.0 — CI/CD Continuous Deployment Ready",
+)
 
 
 # ---------------------------------------------------------------------------
