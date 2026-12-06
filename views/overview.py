@@ -103,5 +103,3 @@ def render_overview_page() -> None:
                 """,
                 unsafe_allow_html=True,
             )
-
-_ = intentional_develop_ci_failure_test
